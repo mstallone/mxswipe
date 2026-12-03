@@ -22,7 +22,7 @@ and the desktop jumps.
   the events do, so documents scroll sideways and Safari can swipe between pages. The main wheel is
   unchanged, and there is no momentum after you let go.
 - The menu-bar icon is bright when the mouse is connected or MXSwipe is ready to receive gestures
-  from a paired Mac. The menu shows a connected mouse and its battery. With [RetinaShot](https://github.com/mstallone/retinashot)
+  from a paired Mac. The menu shows a connected mouse and its battery. With [Carbon](https://github.com/mstallone/carbon)
   also running, the two share one icon and menu through [MenuHub](https://github.com/mstallone/menuhub).
 
 | Sense Panel | Action |
