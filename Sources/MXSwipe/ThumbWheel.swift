@@ -4,7 +4,7 @@ import Synchronization
 
 /// A rotation or touch report from the HID++ thumb wheel feature (0x2150), once it is diverted.
 struct ThumbWheelReport: Equatable {
-    enum State: UInt8 { case inactive = 0, began = 1, changed = 2, ended = 3 }
+    enum State: UInt8, Sendable { case inactive = 0, began = 1, changed = 2, ended = 3 }
 
     let delta: Int
     let state: State
@@ -15,6 +15,73 @@ struct ThumbWheelReport: Equatable {
               let state = State(rawValue: packet.parameters[4]) else { return nil }
         delta = signed16(packet.parameters[0], packet.parameters[1])
         self.state = state
+    }
+}
+
+/// Signed pixel travel before the destination applies its natural scrolling preference.
+enum WheelSample: Equatable, Sendable {
+    case rotation(pixels: Double, state: ThumbWheelReport.State)
+    case cancel
+
+    static let end = Self.rotation(pixels: 0, state: .ended)
+
+    /// Wheel records share the fixed record length with the panel and use a distinct tag range.
+    var data: Data {
+        var bytes = Data(repeating: 0, count: PanelSample.size)
+        switch self {
+        case .cancel: bytes[0] = 0x14
+        case let .rotation(pixels, state):
+            bytes[0] = 0x10 + state.rawValue
+            withUnsafeBytes(of: pixels.bitPattern.bigEndian) { bytes.replaceSubrange(1..<9, with: $0) }
+        }
+        return bytes
+    }
+
+    init?(data: Data) {
+        guard data.count == PanelSample.size, let tag = data.first, tag >= 0x10 else { return nil }
+        if tag == 0x14 { self = .cancel; return }
+        guard let state = ThumbWheelReport.State(rawValue: tag - 0x10) else { return nil }
+        let bits = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 1, as: UInt64.self) }
+        let pixels = Double(bitPattern: UInt64(bigEndian: bits))
+        // A signed 16-bit report at 1,200 pixels/revolution and a minimum resolution of one.
+        guard abs(pixels) <= 32768 * 1200 else { return nil }
+        self = .rotation(pixels: pixels, state: state)
+    }
+}
+
+/// Keep a scroll's phases on one connection. Crossing to the other screen cancels any pending
+/// smoothing on the old destination before the next rotation starts on the new one.
+final class ThumbWheelRouter {
+    typealias Output = @Sendable (WheelSample) -> Void
+    private let local: Output
+    private var output: Output?
+    private var isRemote = false
+    private(set) var isActive = false
+
+    init(local: @escaping Output) { self.local = local }
+
+    func consume(_ sample: WheelSample, remote: Output?) {
+        guard case let .rotation(pixels, state) = sample else { finish(cancelled: true); return }
+        if output != nil && isRemote != (remote != nil) { finish(cancelled: true) }
+        if state == .began {
+            // Preserve the controller's flush at an explicit begin, including a zero-delta touch.
+            output?(WheelSample.rotation(pixels: 0, state: .began))
+            isActive = false
+        }
+        if !isActive && pixels != 0 {
+            isActive = true
+            isRemote = remote != nil
+            output = remote ?? local
+        }
+        if isActive { output?(sample) }
+        if state == .inactive || state == .ended { isActive = false }
+    }
+
+    func finish(cancelled: Bool) {
+        if cancelled || isActive { output?(cancelled ? .cancel : .end) }
+        isActive = false
+        // An ended scroll can still be draining frames. Keep its destination for a handoff cancellation.
+        if cancelled { output = nil }
     }
 }
 
@@ -65,20 +132,27 @@ final class ThumbWheelScrollController: @unchecked Sendable {
         self.post = post
     }
 
-    func consume(_ report: ThumbWheelReport) {
-        if report.state == .began, isActive {
+    func calibrated(_ report: ThumbWheelReport) -> WheelSample {
+        .rotation(pixels: Double(report.delta) * pixelsPerUnit * deviceDirection, state: report.state)
+    }
+
+    func consume(_ report: ThumbWheelReport) { consume(calibrated(report)) }
+
+    func consume(_ sample: WheelSample) {
+        guard case let .rotation(pixels, state) = sample else { finish(cancelled: true); return }
+        if state == .began, isActive {
             flushPendingFrames()
             finish()
         }
-        if report.delta != 0 {
+        if pixels != 0 {
             ending = false
             if !isActive {
                 isActive = true
-                // Positive horizontal CG deltas move the viewport left. Normalize the firmware's
-                // direction, then freeze the scroll preference for the rest of the gesture.
-                direction = -deviceDirection * (naturalScrolling() ? -1 : 1)
+                // Positive horizontal CG deltas move the viewport left. Freeze the destination's
+                // scroll preference for the rest of the calibrated gesture.
+                direction = naturalScrolling() ? 1 : -1
             }
-            let delta = Double(report.delta) * pixelsPerUnit * direction
+            let delta = pixels * direction
             // A reversal takes effect now rather than after the buffered motion drains.
             if pendingFrames.reduce(0, +) * delta < 0 { flushPendingFrames() }
             let exactPixels = delta + pixelRemainder
@@ -94,7 +168,7 @@ final class ThumbWheelScrollController: @unchecked Sendable {
             if !beganPosted || (queue != nil && timer == nil && !isPosting) { advanceFrame() }
             startTimerIfNeeded()
         }
-        if report.state == .ended || report.state == .inactive { finish() }
+        if state == .ended || state == .inactive { finish() }
     }
 
     /// Ends the gesture once buffered frames have drained, or immediately when cancelling.

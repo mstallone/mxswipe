@@ -34,6 +34,12 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Matt Stallone. MIT License.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>MXSwipe connects to your paired Mac to share Sense Panel gestures and horizontal scrolling with Universal Control.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_mxswipe._tcp</string>
+	</array>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>SUAutomaticallyUpdate</key>

@@ -7,7 +7,7 @@ import SystemEvents
 /// Hands panel gestures to the Dock swipe on its queue. Reports that arrive while a post is running are
 /// summed, so a slow post delays the desktop by one event rather than by a growing queue of stale ones.
 ///
-/// `send` is confined to the session queue.
+/// `send` is confined to the panel input queue.
 final class PanelGestureOutput: @unchecked Sendable {
     /// Motion owned by one drain. Taking it closes it, so a drain left behind by a later event can't
     /// reach motion that came after that event.
@@ -76,7 +76,7 @@ final class PanelGestureOutput: @unchecked Sendable {
 /// the desktop follows the finger, then commits or springs back on release. When the private DockSwipe
 /// event is unavailable, a released swipe becomes the equivalent Control-arrow shortcut instead.
 ///
-/// Confined to the session's output queue.
+/// Confined to the panel's output queue.
 final class DockSwipeController: @unchecked Sendable {
     struct Swipe: Equatable {
         enum Phase: Int { case began = 1, changed = 2, ended = 4, cancelled = 8 }

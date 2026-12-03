@@ -85,21 +85,21 @@ final class ContinuousGestureRecognizer {
         self.now = now
     }
 
-    func begin() {
+    func begin(at time: TimeInterval? = nil) {
         reset()
         isTracking = true
         pressDisplacementX = 0
         pressDisplacementY = 0
         maximumHorizontalPressDisplacement = 0
         maximumUpwardPressDisplacement = 0
-        beganAt = now()
+        beganAt = time ?? now()
     }
 
     @discardableResult
-    func ingest(dx: Int, dy: Int) -> ContinuousGestureUpdate? {
+    func ingest(dx: Int, dy: Int, at time: TimeInterval? = nil) -> ContinuousGestureUpdate? {
         // The HID queue can deliver motion generated just before the press after the press report.
         // Keep that stale movement from crossing the press boundary.
-        guard isTracking, now() >= beganAt + motionActivationDelay else { return nil }
+        guard isTracking, (time ?? now()) >= beganAt + motionActivationDelay else { return nil }
 
         pressDisplacementX += Double(dx)
         pressDisplacementY += Double(dy)
@@ -158,11 +158,12 @@ final class ContinuousGestureRecognizer {
         return ContinuousGestureUpdate(phase: .began, axis: axis, dx: Int(accumulatedX), dy: Int(accumulatedY))
     }
 
-    func end() -> GestureEnd {
-        let isTap = !didBeginSwipe && !rejectedDownwardGesture
+    func end(at time: TimeInterval? = nil) -> GestureEnd {
+        let duration = (time ?? now()) - beganAt
+        let isTap = isTracking && !didBeginSwipe && !rejectedDownwardGesture
             && maximumHorizontalPressDisplacement < horizontalDeadZone
             && maximumUpwardPressDisplacement < horizontalDeadZone
-            && now() - beganAt <= maximumTapDuration
+            && (0 ... maximumTapDuration).contains(duration)
         let result = GestureEnd(didBeginSwipe: didBeginSwipe, isTap: isTap)
         reset()
         return result

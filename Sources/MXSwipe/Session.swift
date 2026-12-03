@@ -62,18 +62,14 @@ final class MXMasterSession: @unchecked Sendable {
     }
 
     private let queue = DispatchQueue(label: "com.mattstallone.mxmasterinput.session", qos: .userInteractive)
-    /// Dock swipes and shortcuts post from their own queue: an Accessibility call can stall, and HID
-    /// input must keep flowing meanwhile.
-    private let outputQueue = DispatchQueue(label: "com.mattstallone.mxmasterinput.output", qos: .userInteractive)
-    /// Scrolling posts on its own queue for the same reason, and so that it can't delay the Dock.
     private let scrollQueue = DispatchQueue(label: "com.mattstallone.mxmasterinput.scroll", qos: .userInteractive)
     private let pendingLock = NSLock()
     private var pending: PendingRequest?
 
-    private let recognizer: ContinuousGestureRecognizer
-    private let dockSwipe: DockSwipeController
-    private let panelOutput: PanelGestureOutput
+    private let relay: GestureRelay?
+    private let panel: PanelRouter
     private lazy var thumbScroll = ThumbWheelScrollController(queue: queue, postQueue: scrollQueue)
+    private lazy var wheelRouter = ThumbWheelRouter(local: thumbScroll.consume)
     private var onEvent: (@Sendable (SessionEvent) -> Void)?
 
     private var device: HIDDevice?
@@ -81,7 +77,6 @@ final class MXMasterSession: @unchecked Sendable {
     private var activeMode = false
     private var started = false
     private var controlsIndex: UInt8?
-    private var panelHeld = false
     private var panelDiverted = false
     /// The receiver reported the link down. A mouse forgets its diversion when its link sleeps.
     private var asleep = false
@@ -93,15 +88,9 @@ final class MXMasterSession: @unchecked Sendable {
     private var recoveryGeneration = 0
     private var recoveryScheduled = false
 
-    init() {
-        recognizer = ContinuousGestureRecognizer(
-            // Long enough for a raw-XY report queued before the press to arrive and be discarded.
-            motionActivationDelay: 0.06,
-            allowsDownwardGesture: DockSwipeController.isMissionControlOpen
-        )
-        let spaceQueue = DispatchQueue(label: "com.mattstallone.mxmasterinput.spaces", qos: .userInitiated)
-        dockSwipe = DockSwipeController(spaceKeeper: FullScreenSpaceKeeper(queue: spaceQueue))
-        panelOutput = PanelGestureOutput(queue: outputQueue, dockSwipe: dockSwipe)
+    init(panelInput: PanelInput = PanelInput(), relay: GestureRelay? = nil) {
+        panel = PanelRouter { panelInput.consume($0, from: .local) }
+        self.relay = relay
     }
 
     /// Connects to the first MX Master 4 found. In observation mode nothing on the mouse is changed and
@@ -133,11 +122,9 @@ final class MXMasterSession: @unchecked Sendable {
         }
     }
 
-    /// For app termination, when there is no time to await. Also waits for the cancelled swipe and scroll
-    /// to post, so quitting mid-gesture can't leave the Dock between Spaces.
+    /// Restores the mouse and drains its scroll events before the app quits.
     func stopSynchronously() {
         queue.sync { stopOnQueue() }
-        outputQueue.sync {}
         scrollQueue.sync {}
     }
 
@@ -156,10 +143,12 @@ final class MXMasterSession: @unchecked Sendable {
                 """)
             do {
                 try candidate.open(
-                    onReport: { [weak self] in self?.receive($0) },
-                    onRemoval: { [weak self] in
-                        guard let self else { return }
-                        queue.async { self.receiverRemoved() }
+                    onReport: { [weak self, weak candidate] data in
+                        if let candidate { self?.receive(data, from: candidate) }
+                    },
+                    onRemoval: { [weak self, weak candidate] in
+                        guard let self, let candidate else { return }
+                        queue.async { if self.device === candidate { self.receiverRemoved() } }
                     }
                 )
             } catch {
@@ -213,6 +202,7 @@ final class MXMasterSession: @unchecked Sendable {
     private func stopOnQueue() {
         recoveryGeneration += 1
         recoveryScheduled = false
+        cancelGesture()
         cancelThumbScroll()
         if !asleep {
             // The first request after an idle stretch waits for the link to wake, which can take most
@@ -228,7 +218,6 @@ final class MXMasterSession: @unchecked Sendable {
         originalThumbReporting = nil
         panelDiverted = false
         asleep = false
-        cancelGesture()
         device?.close()
         device = nil
         controlsIndex = nil
@@ -425,7 +414,7 @@ final class MXMasterSession: @unchecked Sendable {
     }
 
     /// Called on the HID queue. Replies wake the waiting request; everything else goes to the session queue.
-    private func receive(_ data: Data) {
+    private func receive(_ data: Data, from source: HIDDevice) {
         guard let packet = HIDPPPacket.parse(data) else { return }
         let request = pendingLock.withLock { () -> PendingRequest? in
             guard let pending, Self.packet(packet, answers: pending.expected) else { return nil }
@@ -435,7 +424,14 @@ final class MXMasterSession: @unchecked Sendable {
         if let request {
             request.replied.signal()
         } else {
-            queue.async { [weak self] in self?.handleNotification(packet) }
+            // Wake recovery can block the session queue. Keep timing and pointer ownership from
+            // report delivery even when the whole press is queued behind a HID++ request.
+            let sample = PanelSample(controlReport: packet)
+            let remote = packet.function == 0 && packet.softwareID == 0 ? relay?.remoteDestination() : nil
+            queue.async { [weak self] in
+                guard let self, device === source else { return }
+                handleNotification(packet, panelSample: sample, remote: remote)
+            }
         }
     }
 
@@ -454,7 +450,7 @@ final class MXMasterSession: @unchecked Sendable {
 
     // MARK: Notifications
 
-    private func handleNotification(_ packet: HIDPPPacket) {
+    private func handleNotification(_ packet: HIDPPPacket, panelSample: PanelSample?, remote: GestureRelay.Destination?) {
         guard started else { return }
         if packet.deviceIndex == deviceIndex, packet.isDeviceConnectionNotification {
             if packet.reportsEstablishedLink {
@@ -464,6 +460,7 @@ final class MXMasterSession: @unchecked Sendable {
             } else {
                 Self.logger.notice("Mouse asleep")
                 asleep = true
+                cancelGesture()
                 cancelThumbScroll()
                 onEvent?(.asleep)
             }
@@ -472,61 +469,30 @@ final class MXMasterSession: @unchecked Sendable {
             onEvent?(.battery(Battery.percent(from: packet.parameters, feature: battery.feature)))
         } else if activeMode, let thumbWheelIndex,
                   let report = ThumbWheelReport(packet: packet, deviceIndex: deviceIndex, featureIndex: thumbWheelIndex) {
-            handleThumbWheel(report)
-        } else if activeMode, packet.deviceIndex == deviceIndex, packet.featureIndex == controlsIndex,
-                  packet.softwareID == 0 { // an event from the mouse, not a reply to another HID++ client
-            if packet.function == 1 { handlePanelMotion(packet.parameters) }
-            if packet.function == 0 { handleHeldControls(packet.parameters) }
+            handleThumbWheel(report, remote: remote)
+        } else if activeMode, packet.deviceIndex == deviceIndex, packet.featureIndex == controlsIndex, let panelSample {
+            panel.consume(panelSample, remote: remote.map { $0.sendPanel })
         }
     }
 
-    private func handleThumbWheel(_ report: ThumbWheelReport) {
-        thumbScroll.consume(report)
+    private func handleThumbWheel(_ report: ThumbWheelReport, remote: GestureRelay.Destination?) {
+        wheelRouter.consume(thumbScroll.calibrated(report), remote: remote.map { $0.sendWheel })
         thumbIdleGeneration += 1
         let generation = thumbIdleGeneration
         // Close the gesture if the release report is lost, as it is when the link drops mid-scroll.
-        guard thumbScroll.isActive else { return }
+        guard wheelRouter.isActive else { return }
         queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self, thumbIdleGeneration == generation else { return }
-            thumbScroll.finish()
-        }
-    }
-
-    private func handlePanelMotion(_ parameters: [UInt8]) {
-        guard panelHeld, parameters.count >= 4 else { return }
-        let dx = signed16(parameters[0], parameters[1]), dy = signed16(parameters[2], parameters[3])
-        guard dx != 0 || dy != 0, let update = recognizer.ingest(dx: dx, dy: dy) else { return }
-        panelOutput.send(update.phase == .began ? .began(axis: update.axis, delta: update.delta) : .changed(delta: update.delta))
-    }
-
-    /// A list of the control IDs held down, zero-terminated.
-    private func handleHeldControls(_ parameters: [UInt8]) {
-        let held = stride(from: 0, to: parameters.count - 1, by: 2)
-            .map { unsigned16(parameters[$0], parameters[$0 + 1]) }
-            .prefix { $0 != 0 }
-            .contains(SensePanel.controlID)
-        if held, !panelHeld {
-            panelHeld = true
-            recognizer.begin()
-        } else if !held, panelHeld {
-            panelHeld = false
-            let end = recognizer.end()
-            if end.didBeginSwipe {
-                panelOutput.send(.ended)
-            } else if end.isTap {
-                outputQueue.async { [dockSwipe] in dockSwipe.tap() }
-            }
+            wheelRouter.finish(cancelled: false)
         }
     }
 
     private func cancelGesture() {
-        panelHeld = false
-        recognizer.cancel()
-        panelOutput.send(.cancelled)
+        panel.consume(PanelSample(.cancel))
     }
 
     private func cancelThumbScroll() {
         thumbIdleGeneration += 1
-        thumbScroll.finish(cancelled: true)
+        wheelRouter.finish(cancelled: true)
     }
 }

@@ -3,7 +3,7 @@
 // appears. Needs MenuHub checked out (swift package resolve):
 //   swiftc -O -parse-as-library Tools/make-readme-assets.swift .build/checkouts/menuhub/Sources/MenuHub/*.swift \
 //     -o .build/make-readme-assets
-//   .build/make-readme-assets assets
+//   caffeinate -u .build/make-readme-assets assets
 import AppKit
 
 // A menu is only drawn on screen, so each one is shown briefly and its window captured. Capturing this
@@ -13,14 +13,18 @@ typealias CreateImageFromArray = @convention(c) (CGRect, CFArray, CGWindowImageO
 let createImage = unsafeBitCast(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImageFromArray")!,
                                 to: CreateImageFromArray.self)
 
-let size = NSSize(width: 440, height: 214)
+let size = NSSize(width: 440, height: 240)
 let barHeight: CGFloat = 24
 
 /// The menu as MXSwipe shows it on its own, with the mouse connected.
 @MainActor func makeMenu() -> NSMenu {
-    let mxswipe = Member(pid: 1, name: "MXSwipe", version: "0.3.4", launched: Date(), yieldsIcon: false, checksForUpdates: true,
+    let mxswipe = Member(pid: 1, name: "MXSwipe", version: "", launched: Date(), yieldsIcon: false, checksForUpdates: true,
                          revision: 0, isActive: true, header: MenuHeader(title: "MX Master 4", detail: .battery(83)), items: [
-                             .action("Turn Gestures Off") {}, .separator, .action("Open at Login", isOn: true) {},
+                             .action("Turn Gestures Off") {},
+                             .submenu("Universal Control", items: [
+                                 .action("Receive Mouse Gestures…") {}, .action("Send Mouse Gestures…") {},
+                             ]),
+                             .separator, .action("Open at Login", isOn: true) {},
                          ])
     let menu = NSMenu()
     MenuHub.populate(menu, with: [mxswipe], canCheckForUpdates: true, target: nil)
@@ -97,6 +101,10 @@ final class BackdropView: NSView {
             NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
             rounded.draw(in: NSRect(origin: .zero, size: size))
             NSGraphicsContext.restoreGraphicsState()
+            guard let center = rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2), center.alphaComponent > 0 else {
+                FileHandle.standardError.write(Data("Empty menu capture. Run with the display awake.\n".utf8))
+                exit(EXIT_FAILURE)
+            }
             try! rep.representation(using: .png, properties: [:])!.write(to: url)
             print("wrote \(url.path)")
             menu.cancelTracking()
@@ -125,6 +133,7 @@ enum MakeReadmeAssets {
                 child.arguments = [directory.path, mode]
                 try! child.run()
                 child.waitUntilExit()
+                if child.terminationStatus != 0 { exit(child.terminationStatus) }
             }
         }
     }

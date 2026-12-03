@@ -21,8 +21,8 @@ and the desktop jumps.
   two-finger trackpad scroll has, following your natural scrolling setting. Each app decides what
   the events do, so documents scroll sideways and Safari can swipe between pages. The main wheel is
   unchanged, and there is no momentum after you let go.
-- The menu-bar icon is bright while gestures work and faded while they're off or the mouse isn't
-  connected. The menu shows the mouse and its battery. With [RetinaShot](https://github.com/mstallone/retinashot)
+- The menu-bar icon is bright when the mouse is connected or MXSwipe is ready to receive gestures
+  from a paired Mac. The menu shows a connected mouse and its battery. With [RetinaShot](https://github.com/mstallone/retinashot)
   also running, the two share one icon and menu through [MenuHub](https://github.com/mstallone/menuhub).
 
 | Sense Panel | Action |
@@ -39,12 +39,28 @@ press causes, and each drag locks to the axis it starts on. Dragging down does n
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/menu-dark.png">
-    <img src="assets/menu-light.png" alt="The MXSwipe menu: MX Master 4 at 83% battery, Turn Gestures Off, Open at Login, Check for Updates" width="440">
+    <img src="assets/menu-light.png" alt="MXSwipe menu with mouse battery, gesture controls, Universal Control, login, and update options" width="440">
   </picture>
 </p>
 
 Turning gestures off, or quitting, hands the panel and thumb wheel back to the mouse. The panel's
 haptic click, which MXSwipe turns off, comes back the next time the mouse sleeps.
+
+### Using two Macs with Universal Control
+
+Enable Universal Control and turn on MXSwipe gestures on both Macs. Allow Accessibility and Local
+Network access when prompted.
+
+1. On the Mac that will receive gestures, choose **Universal Control › Receive Mouse Gestures…** in MXSwipe’s menu, then click **Copy Pairing Code**.
+2. On the Mac with the Logitech receiver, choose **Universal Control › Send Mouse Gestures…**, enter the code, and click **Pair**.
+3. When the submenu shows **Paired Mac connected**, move the pointer onto the receiving Mac and tap or swipe the panel. Gestures work as soon as the pointer crosses, before you click.
+
+MXSwipe saves the pairing code in Keychain and finds the paired Mac over Bonjour. When a press begins
+with the pointer on another device, the paired Mac handles the entire gesture, even if you move the
+pointer back. This also applies when the pointer is on a third device. If the paired Mac is offline,
+MXSwipe ignores that press. If the receiving Mac has its own MX Master, the first panel pressed
+controls the Dock until release. The horizontal thumb wheel scrolls at the pointer on the Mac you’re
+controlling, using that Mac’s natural scrolling setting. Update both copies of MXSwipe for wheel forwarding.
 
 ### Permission
 
@@ -74,10 +90,8 @@ matches the app's signature: open the menu, hold Option, and choose Reset Access
 
 Download `MXSwipe-<version>-macOS.zip` from the [latest release](https://github.com/mstallone/mxswipe/releases/latest),
 unzip, and move MXSwipe.app to /Applications. It is a universal binary, signed with Developer ID,
-notarized, and requires macOS 26 or later (validated on 26.5.2 and 27.0) and an MX Master 4 connected
-through a Logi Bolt receiver. It updates itself through [Sparkle](https://sparkle-project.org).
-
-MXSwipe was called MX Master Input before 0.2.1; existing copies update in place.
+notarized, and requires macOS 26 or later (validated on 26.5.2 and 27.0). The Mac with the MX Master 4
+needs a Logi Bolt receiver. MXSwipe updates itself through [Sparkle](https://sparkle-project.org).
 
 ## Building
 
@@ -88,15 +102,22 @@ MX Master 4 without changing it, and is skipped unless asked for:
 
     MXMASTER_RUN_HARDWARE_PROBE=1 swift test --filter SecureInputHardwareProbeTests
 
+The relay probe connects a sender and receiver on one Mac over Bonjour and checks cancellation on disconnect.
+
+    MXSWIPE_RUN_RELAY_PROBE=1 swift test --filter testPeerDisconnectCancelsTheReceivedSwipe
+
     Sources/MXSwipe/main.swift              app lifecycle, menu section, permission, reconnecting
     Sources/MXSwipe/Session.swift           HID++ session: discovery, configuration, wake recovery
     Sources/MXSwipe/HIDPP.swift             HID++ reports, feature IDs, battery readings
     Sources/MXSwipe/HIDDevice.swift         IOKit access to the receiver's HID++ interface
     Sources/MXSwipe/GestureRecognizer.swift panel motion to one continuous gesture
+    Sources/MXSwipe/PanelInput.swift        panel samples, press routing, and gesture output
+    Sources/MXSwipe/GesturePairing.swift    saved pairing and TLS configuration
+    Sources/MXSwipe/GestureRelay.swift      Bonjour discovery and authenticated panel transport
     Sources/MXSwipe/DockSwipe.swift         gestures to Dock swipes, shortcut fallback
     Sources/MXSwipe/FullScreenSpaces.swift  keeps full-screen Spaces through a Mission Control click
     Sources/MXSwipe/ThumbWheel.swift        thumb wheel to trackpad-style scrolling
-    Sources/SystemEvents/                   the macOS 27 HIDEvent and the Accessibility key press
+    Sources/SystemEvents/                   Dock events and Accessibility key presses
     Resources/Info.plist                    bundle template; the version is stamped at build time
     Tools/make-icon.swift                   renders AppIcon.icns
     Tools/make-readme-assets.swift          renders the menu images in this README, laid out by MenuHub
