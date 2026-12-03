@@ -22,7 +22,7 @@ and the desktop jumps.
   the events do, so documents scroll sideways and Safari can swipe between pages. The main wheel is
   unchanged, and there is no momentum after you let go.
 - The menu-bar icon is bright while gestures work and faded while they're off or the mouse isn't
-  connected. The menu shows the mouse and its battery. With [RetinaShot](https://github.com/mstallone/retinashot)
+  connected. The menu shows the mouse and its battery. With [Carbon](https://github.com/mstallone/carbon)
   also running, the two share one icon and menu through [MenuHub](https://github.com/mstallone/menuhub).
 
 | Sense Panel | Action |
