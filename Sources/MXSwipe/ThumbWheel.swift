@@ -256,10 +256,13 @@ final class ThumbWheelScrollController: @unchecked Sendable {
         return source
     }
 
+    /// Deltas are held to what the event's integer field can carry, however many frames were buffered.
+    private static let wheelLimit = Double(Int32.max)
+
     static func makeEvent(delta: Double, phase: Phase, source: CGEventSource? = nil) -> CGEvent? {
         guard let source = source ?? makeEventSource(),
               let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
-                                  wheel1: 0, wheel2: Int32(delta.rounded()), wheel3: 0) else { return nil }
+                                  wheel1: 0, wheel2: Int32(max(-wheelLimit, min(wheelLimit, delta.rounded()))), wheel3: 0) else { return nil }
         event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         // The line delta keeps the initializer's fixed-point value; precise consumers read this one.
         event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: delta)

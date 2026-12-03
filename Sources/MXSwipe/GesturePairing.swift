@@ -22,15 +22,9 @@ struct GesturePairing: Codable, Equatable, Sendable {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound {
-            let defaults = UserDefaults.standard
-            guard let role = defaults.string(forKey: "relayRole").flatMap(Role.init),
-                  let code = defaults.string(forKey: "relayCode").flatMap(UUID.init(uuidString:)) else {
-                clearPairingPreferences()
-                return nil
-            }
-            let pairing = Self(role: role, code: code)
-            try save(pairing)
-            return pairing
+            // A pairing is only ever taken from the Keychain: preferences can be written by any process.
+            clearPairingPreferences()
+            return nil
         }
         try check(status)
         guard let data = result as? Data else { throw CocoaError(.coderReadCorrupt) }

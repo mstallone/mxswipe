@@ -21,8 +21,8 @@ and the desktop jumps.
   two-finger trackpad scroll has, following your natural scrolling setting. Each app decides what
   the events do, so documents scroll sideways and Safari can swipe between pages. The main wheel is
   unchanged, and there is no momentum after you let go.
-- The menu-bar icon is bright when the mouse is connected or MXSwipe is ready to receive gestures
-  from a paired Mac. The menu shows a connected mouse and its battery. With [Carbon](https://github.com/mstallone/carbon)
+- The menu-bar icon is bright when the mouse is connected or a paired Mac is connected and sending
+  gestures to this one. The menu shows a connected mouse and its battery. With [Carbon](https://github.com/mstallone/carbon)
   also running, the two share one icon and menu through [MenuHub](https://github.com/mstallone/menuhub).
 
 | Sense Panel | Action |
@@ -60,7 +60,7 @@ with the pointer on another device, the paired Mac handles the entire gesture, e
 pointer back. This also applies when the pointer is on a third device. If the paired Mac is offline,
 MXSwipe ignores that press. If the receiving Mac has its own MX Master, the first panel pressed
 controls the Dock until release. The horizontal thumb wheel scrolls at the pointer on the Mac you’re
-controlling, using that Mac’s natural scrolling setting. Update both copies of MXSwipe for wheel forwarding.
+controlling, using that Mac’s natural scrolling setting.
 
 ### Permission
 
