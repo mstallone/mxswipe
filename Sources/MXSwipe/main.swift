@@ -18,7 +18,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static let logger = Logger(subsystem: "com.mattstallone.mxmasterinput", category: "App")
-    private let session = MXMasterSession()
+    private let panel = PanelInput()
+    private lazy var relay = GestureRelay { [panel] in panel.consume($0, from: .remote) }
+    private lazy var session = MXMasterSession(panelInput: panel, relay: relay)
+    private var pairing: GesturePairing?
+    private var runningPairing: GesturePairing?
+    private var relayStatus = GestureRelay.Status.connecting
+
     private var hub: MenuHub?
     private var connection: Task<Void, Never>?
     private var retry: Task<Void, Never>?
@@ -32,7 +38,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didSet { hub?.update() }
     }
 
-    /// Stored under the key 0.1.x used, so an upgrade keeps the user's choice.
     private var isEnabled: Bool {
         get { UserDefaults.standard.bool(forKey: "autoEnable") }
         set { UserDefaults.standard.set(newValue, forKey: "autoEnable") }
@@ -40,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["autoEnable": true])
+        do { pairing = try GesturePairing.load() }
+        catch { NSApp.presentError(error) }
         hub = MenuHub(symbol: "computermouse", updater: SparkleUpdater()) { self.section }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(systemDidWake),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
@@ -48,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         session.stopSynchronously()
+        relay.stopSynchronously()
+        panel.flush()
     }
 
     // MARK: Menu
@@ -66,10 +75,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         items += [
             .action(isEnabled ? "Turn Gestures Off" : "Turn Gestures On") { self.toggleEnabled() },
+            universalControlMenu,
             .separator,
             .action("Open at Login", isOn: SMAppService.mainApp.status == .enabled) { self.toggleLogin() },
         ]
-        return MenuSection(header: header, items: items, isActive: status.isActive)
+        let receiving = runningPairing?.role == .receiver && relayStatus == .connected
+        return MenuSection(header: header, items: items, isActive: status.isActive || receiving)
     }
 
     /// The mouse, and its battery or what's keeping gestures from working.
@@ -78,11 +89,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case let .connected(name, battery, asleep):
             MenuHeader(title: name, detail: asleep ? .status("Asleep") : battery.map { .battery($0) })
         case .off: MenuHeader(title: "MX Master 4", detail: .status("Gestures Off"))
+        case .connecting where runningPairing?.role == .receiver, .failed(_, true) where runningPairing?.role == .receiver:
+            MenuHeader(title: "MX Master", detail: .message(relayStatus.message))
         case .connecting: MenuHeader(title: "MX Master 4", detail: .status("Connecting…"))
         case .needsAccessibility: MenuHeader(title: "MX Master 4", detail: .message("\(appName) needs Accessibility permission."))
         case let .failed(message, _): MenuHeader(title: "MX Master 4", detail: .message(message))
         }
     }
+
+    // MARK: Universal Control
+
+    private var universalControlMenu: MenuItem {
+        let items: [MenuItem]
+        if let pairing {
+            var paired: [MenuItem] = [.info(runningPairing == nil ? "Gestures paused" : relayStatus.message)]
+            if pairing.role == .receiver {
+                paired.append(.action("Copy Pairing Code") { self.copyCode(pairing.code) })
+            }
+            paired.append(.action("Forget Paired Mac") { self.setPairing(nil) })
+            items = paired
+        } else {
+            items = [
+                .action("Receive Mouse Gestures…") { self.pairReceiver() },
+                .action("Send Mouse Gestures…") { self.pairSender() },
+            ]
+        }
+        return .submenu("Universal Control", items: items)
+    }
+
+    private func pairReceiver() {
+        let alert = NSAlert()
+        alert.messageText = "Receive mouse gestures on this Mac?"
+        alert.informativeText = "Paste the pairing code on the Mac connected to the MX Master. Both Macs need MXSwipe running."
+        alert.addButton(withTitle: "Copy Pairing Code")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let code = UUID()
+        if setPairing(GesturePairing(role: .receiver, code: code)) { copyCode(code) }
+    }
+
+    private func copyCode(_ code: UUID) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(code.uuidString, forType: .string)
+    }
+
+    private func pairSender() {
+        let alert = NSAlert()
+        alert.messageText = "Pair the Mac that receives gestures"
+        alert.informativeText = "Choose Copy Pairing Code on the receiving Mac, then paste the code here."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 350, height: 24))
+        field.placeholderString = "Pairing code"
+        if let text = NSPasteboard.general.string(forType: .string), let code = UUID(uuidString: text) {
+            field.stringValue = code.uuidString
+        }
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Pair")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        while alert.runModal() == .alertFirstButtonReturn {
+            if let code = UUID(uuidString: field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                setPairing(GesturePairing(role: .sender, code: code))
+                return
+            }
+            alert.informativeText = "Paste the complete pairing code from the receiving Mac."
+        }
+    }
+
+    @discardableResult
+    private func setPairing(_ newPairing: GesturePairing?) -> Bool {
+        do { try GesturePairing.save(newPairing) }
+        catch {
+            NSApp.presentError(error)
+            return false
+        }
+        pairing = newPairing
+        runRelay(isEnabled && CGPreflightPostEventAccess() ? newPairing : nil)
+        hub?.update()
+        return true
+    }
+
+    private func runRelay(_ desired: GesturePairing?) {
+        guard desired != runningPairing else { return }
+        runningPairing = desired
+        relayStatus = .connecting
+        relay.configure(desired) { [weak self] message in
+            DispatchQueue.main.async {
+                guard let self, self.runningPairing == desired else { return }
+                self.relayStatus = message
+                self.hub?.update()
+            }
+        }
+    }
+
+    // MARK: Settings
 
     private func toggleEnabled() {
         isEnabled.toggle()
@@ -121,11 +222,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         retry?.cancel()
         mouseName = nil
         guard CGPreflightPostEventAccess() else {
+            runRelay(nil)
             status = .needsAccessibility
             CGRequestPostEventAccess() // adds the app to the list, and prompts the first time
             watchForAccessibility()
             return
         }
+        runRelay(pairing)
         status = .connecting
         connection = Task {
             do {
@@ -154,6 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mouseName = nil
         retryDelay = .seconds(2)
         permissionWatch?.invalidate()
+        runRelay(nil)
         status = .off
         Task { await session.stop() }
     }
