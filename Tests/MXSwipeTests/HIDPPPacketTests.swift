@@ -164,4 +164,10 @@ final class HIDPPPacketTests: XCTestCase {
         XCTAssertEqual(SensePanel.divertWithRawXY, 0x33)
         XCTAssertEqual(SensePanel.restoreDefault, 0x22)
     }
+
+    func testParseBufferMatchesParseData() throws {
+        let raw: [UInt8] = [0x11, 0x02, 0x07, 0x1A, 0xFF, 0xFE, 0x00]
+        let fromBuffer = try XCTUnwrap(raw.withUnsafeBufferPointer(HIDPPPacket.parse))
+        XCTAssertEqual(fromBuffer, HIDPPPacket.parse(Data(raw)))
+    }
 }

@@ -207,7 +207,9 @@ extension DockSwipeController {
     static func post(_ swipe: Swipe) -> Bool {
         // The event layouts are private and change between major releases; each needs revalidating.
         if #available(macOS 28, *) { return false }
-        guard CGPreflightPostEventAccess() else { return false }
+        // `CGPreflightPostEventAccess` performs a ~2 ms TCC IPC; check once when a swipe begins,
+        // since `usesKeyboardFallback` gates all later phases.
+        if swipe.phase == .began, !CGPreflightPostEventAccess() { return false }
         if #available(macOS 27, *) {
             guard let event = MXCreateHIDDockSwipeEvent(swipe.progress, swipe.axis.rawValue, swipe.phase.rawValue,
                                                         swipe.exitSpeed, swipe.naturalScrolling) else { return false }
@@ -258,16 +260,40 @@ extension DockSwipeController {
         missionControlState() ?? false
     }
 
+    private struct CachedDock: @unchecked Sendable {
+        var pid: pid_t = 0
+        var element: AXUIElement?
+    }
+
+    private static let cachedDock = Mutex(CachedDock())
+
     /// As `isMissionControlOpen`, or nil when the Dock can't be read.
     static func missionControlState() -> Bool? {
-        guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return nil }
-        var children: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateApplication(dock.processIdentifier),
-                                            kAXChildrenAttribute as CFString, &children) == .success,
-              let elements = children as? [AXUIElement] else { return nil }
+        func readChildren(_ element: AXUIElement) -> [AXUIElement]? {
+            var children: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success else { return nil }
+            return children as? [AXUIElement]
+        }
+
+        let current = cachedDock.withLock { $0 }
+        let elements: [AXUIElement]
+        if let element = current.element, let found = readChildren(element) {
+            elements = found
+        } else {
+            guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
+                cachedDock.withLock { $0 = CachedDock() }
+                return nil
+            }
+            let pid = dock.processIdentifier
+            guard pid != current.pid else { return nil }
+            let element = AXUIElementCreateApplication(pid)
+            cachedDock.withLock { $0 = CachedDock(pid: pid, element: element) }
+            guard let found = readChildren(element) else { return nil }
+            elements = found
+        }
         return elements.contains { element in
             var identifier: CFTypeRef?
-            return AXUIElementCopyAttributeValue(element, "AXIdentifier" as CFString, &identifier) == .success
+            return AXUIElementCopyAttributeValue(element, kAXIdentifierAttribute as CFString, &identifier) == .success
                 && identifier as? String == "mc"
         }
     }

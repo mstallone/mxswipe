@@ -143,8 +143,8 @@ final class MXMasterSession: @unchecked Sendable {
                 """)
             do {
                 try candidate.open(
-                    onReport: { [weak self, weak candidate] data in
-                        if let candidate { self?.receive(data, from: candidate) }
+                    onReport: { [weak self, weak candidate] bytes in
+                        if let candidate { self?.receive(bytes, from: candidate) }
                     },
                     onRemoval: { [weak self, weak candidate] in
                         guard let self, let candidate else { return }
@@ -414,8 +414,8 @@ final class MXMasterSession: @unchecked Sendable {
     }
 
     /// Called on the HID queue. Replies wake the waiting request; everything else goes to the session queue.
-    private func receive(_ data: Data, from source: HIDDevice) {
-        guard let packet = HIDPPPacket.parse(data) else { return }
+    private func receive(_ bytes: UnsafeBufferPointer<UInt8>, from source: HIDDevice) {
+        guard let packet = HIDPPPacket.parse(bytes) else { return }
         let request = pendingLock.withLock { () -> PendingRequest? in
             guard let pending, Self.packet(packet, answers: pending.expected) else { return nil }
             pending.reply = packet
