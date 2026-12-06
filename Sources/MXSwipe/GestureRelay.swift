@@ -39,7 +39,8 @@ final class GestureRelay: @unchecked Sendable {
     private let pointerIsRemote: @Sendable () -> Bool
     private let outbound = Mutex<Destination?>(nil)
     private let scrollQueue = DispatchQueue(label: "com.mattstallone.mxmasterinput.remote-scroll", qos: .userInteractive)
-    private let wheel: ThumbWheelScrollController
+    /// Allocated only when receiving remote scroll samples, so a sender Mac doesn't create an extra CGEventSource.
+    private var wheel: ThumbWheelScrollController?
     private let receive: PanelRouter.Output
     private var pairing: GesturePairing?
     private var listener: NWListener?
@@ -47,11 +48,12 @@ final class GestureRelay: @unchecked Sendable {
     private var connections = [NWConnection]()
     private var active: NWConnection?
     private var generation = 0
+    private var retryDelay: TimeInterval = 2
     private var status: @Sendable (Status) -> Void = { _ in }
 
     init(pointerIsRemote: @escaping @Sendable () -> Bool = UniversalControl.pointerIsRemote,
          wheel: ThumbWheelScrollController? = nil, receive: @escaping PanelRouter.Output) {
-        self.wheel = wheel ?? ThumbWheelScrollController(queue: queue, postQueue: scrollQueue)
+        self.wheel = wheel
         self.pointerIsRemote = pointerIsRemote
         self.receive = receive
     }
@@ -80,13 +82,19 @@ final class GestureRelay: @unchecked Sendable {
         return destination
     }
 
+    private func receiveWheel(_ sample: WheelSample) {
+        if wheel == nil { wheel = ThumbWheelScrollController(queue: queue, postQueue: scrollQueue) }
+        wheel?.consume(sample)
+    }
+
     private func cancelReceivedInput() {
         receive(PanelSample(.cancel))
-        wheel.finish(cancelled: true)
+        wheel?.finish(cancelled: true)
     }
 
     private func reset() {
         generation += 1
+        retryDelay = 2
         outbound.withLock { $0 = nil }
         if pairing?.role == .receiver, active != nil { cancelReceivedInput() }
         pairing = nil
@@ -147,7 +155,9 @@ final class GestureRelay: @unchecked Sendable {
         if pairing?.role == .receiver { updateListenerStatus(nextStatus) }
         else { status(nextStatus) }
         let generation = generation
-        queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+        let delay = retryDelay
+        retryDelay = min(retryDelay * 2, 5)
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.generation == generation, let pairing else { return }
             start(pairing)
         }
@@ -167,6 +177,7 @@ final class GestureRelay: @unchecked Sendable {
                     return
                 }
                 active = connection
+                retryDelay = 2
                 if !receiving {
                     let supportsWheel = GesturePairing.supportsWheel(tls.securityProtocolMetadata)
                     outbound.withLock { $0 = Destination(connection: connection, supportsWheel: supportsWheel) }
@@ -205,7 +216,7 @@ final class GestureRelay: @unchecked Sendable {
             if let data, !data.isEmpty {
                 guard receiving else { connection.cancel(); return }
                 if let sample = PanelSample(data: data) { receive(sample) }
-                else if let sample = WheelSample(data: data) { wheel.consume(sample) }
+                else if let sample = WheelSample(data: data) { receiveWheel(sample) }
                 else {
                     connection.cancel()
                     return
