@@ -20,7 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     enum Retry { case none, timer, onArrival }
 
     private static let logger = Logger(subsystem: "com.mattstallone.mxmasterinput", category: "App")
-    private let panel = PanelInput()
+    private lazy var panel = PanelInput { [weak self] in
+        DispatchQueue.main.async { self?.handleAccessLost() }
+    }
     private lazy var relay = GestureRelay { [panel] in panel.consume($0, from: .remote) }
     private lazy var session = MXMasterSession(panelInput: panel, relay: relay)
     private var pairing: GesturePairing?
@@ -33,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var retryDelay: Duration = .seconds(2)
     private var permissionWatch: Timer?
     private var arrivalWatch: HIDDevice.ArrivalWatcher?
+    private var sigtermSource: DispatchSourceSignal?
     /// Set while a session is running, even when a failure is shown, so later events can still update
     /// the menu: a wake that succeeds after one that failed, or the receiver being unplugged.
     private var mouseName: String?
@@ -53,6 +56,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do { pairing = try GesturePairing.load() }
         catch { NSApp.presentError(error) }
         hub = MenuHub(symbol: "computermouse", updater: SparkleUpdater()) { self.section }
+        signal(SIGTERM, SIG_IGN)
+        let sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        sigterm.setEventHandler { NSApp.terminate(nil) }
+        sigterm.resume()
+        sigtermSource = sigterm
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(systemDidWake),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
         if isEnabled { connect() }
@@ -135,8 +143,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func copyCode(_ code: UUID) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(code.uuidString, forType: .string)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(code.uuidString, forType: .string)
+        // Keep clipboard managers from recording the TLS pre-shared key.
+        pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
     }
 
     private func pairSender() {
@@ -145,7 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = "Choose Copy Pairing Code on the receiving Mac, then paste the code here."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 350, height: 24))
         field.placeholderString = "Pairing code"
-        if let text = NSPasteboard.general.string(forType: .string), let code = UUID(uuidString: text) {
+        if let text = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let code = UUID(uuidString: text) {
             field.stringValue = code.uuidString
         }
         alert.accessoryView = field
@@ -208,16 +221,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Clears a stale entry, which is what macOS keeps when the app's signature changes: the switch
     /// shows as on, but the app is not trusted.
     private func resetAccessibility() {
+        guard let bundleID = Bundle.main.bundleIdentifier, !bundleID.isEmpty else { return }
         let tccutil = Process()
         tccutil.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
-        tccutil.arguments = ["reset", "Accessibility", Bundle.main.bundleIdentifier ?? ""]
-        try? tccutil.run()
-        tccutil.waitUntilExit()
+        tccutil.arguments = ["reset", "Accessibility", bundleID]
+        if (try? tccutil.run()) != nil { tccutil.waitUntilExit() }
         CGRequestPostEventAccess()
     }
 
     @objc private func systemDidWake() {
-        if case .failed = status, arrivalWatch == nil { connect() }
+        switch status {
+        case .failed where arrivalWatch == nil: connect()
+        case .connected: session.recoverAfterSystemWake()
+        default: break
+        }
+    }
+
+    private func handleAccessLost() {
+        guard isEnabled, status != .needsAccessibility, !CGPreflightPostEventAccess() else { return }
+        Self.logger.notice("Accessibility permission lost")
+        connection?.cancel()
+        retry?.cancel()
+        arrivalWatch = nil
+        mouseName = nil
+        runRelay(nil)
+        status = .needsAccessibility
+        Task { await session.stop() }
+        watchForAccessibility()
     }
 
     // MARK: Session

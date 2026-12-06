@@ -97,6 +97,7 @@ final class DockSwipeController: @unchecked Sendable {
     private let postControlArrow: (Int) -> Bool
     private let naturalScrolling: () -> Bool
     private let spaceKeeper: FullScreenSpaceKeeper?
+    private let onAccessLost: (@Sendable () -> Void)?
 
     private var axis: GestureAxis?
     private var progress = 0.0
@@ -110,12 +111,14 @@ final class DockSwipeController: @unchecked Sendable {
         post: @escaping (Swipe) -> Bool = DockSwipeController.post,
         postControlArrow: @escaping (Int) -> Bool = { MXPostControlArrow(CGKeyCode($0)) },
         naturalScrolling: @escaping () -> Bool = isNaturalScrollingEnabled,
-        spaceKeeper: FullScreenSpaceKeeper? = nil
+        spaceKeeper: FullScreenSpaceKeeper? = nil,
+        onAccessLost: (@Sendable () -> Void)? = nil
     ) {
         self.post = post
         self.postControlArrow = postControlArrow
         self.naturalScrolling = naturalScrolling
         self.spaceKeeper = spaceKeeper
+        self.onAccessLost = onAccessLost
     }
 
     func handle(_ event: PanelGestureEvent) {
@@ -128,6 +131,10 @@ final class DockSwipeController: @unchecked Sendable {
             lastDelta = progress
             naturalScrollingAtBegin = naturalScrolling()
             usesKeyboardFallback = !post(swipe(.began))
+            if usesKeyboardFallback, let onAccessLost, !CGPreflightPostEventAccess() {
+                reset()
+                onAccessLost()
+            }
 
         case let .changed(delta):
             move(by: delta, latest: delta)
@@ -161,8 +168,9 @@ final class DockSwipeController: @unchecked Sendable {
     /// A tap on the panel: Mission Control, immediately.
     func tap() {
         spaceKeeper?.prepare()
-        _ = postControlArrow(kVK_UpArrow)
+        let posted = postControlArrow(kVK_UpArrow)
         spaceKeeper?.settle()
+        if !posted, let onAccessLost, !CGPreflightPostEventAccess() { onAccessLost() }
     }
 
     /// Closes an unfinished swipe so the Dock doesn't stay mid-transition.
@@ -287,11 +295,13 @@ extension DockSwipeController {
             let pid = dock.processIdentifier
             guard pid != current.pid else { return nil }
             let element = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(element, 0.25)
             cachedDock.withLock { $0 = CachedDock(pid: pid, element: element) }
             guard let found = readChildren(element) else { return nil }
             elements = found
         }
         return elements.contains { element in
+            AXUIElementSetMessagingTimeout(element, 0.25)
             var identifier: CFTypeRef?
             return AXUIElementCopyAttributeValue(element, kAXIdentifierAttribute as CFString, &identifier) == .success
                 && identifier as? String == "mc"

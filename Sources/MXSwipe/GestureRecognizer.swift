@@ -153,7 +153,7 @@ final class ContinuousGestureRecognizer {
             verticalOutputDisplacement = Int(accumulatedY)
             // A gesture that starts upward on the desktop may return to where it started, but must not
             // cross into the App Exposé direction.
-            verticalAllowsDownwardMotion = accumulatedY > 0 || allowsDownwardGesture()
+            verticalAllowsDownwardMotion = accumulatedY > 0 || (!rejectedDownwardGesture && allowsDownwardGesture())
         }
         return ContinuousGestureUpdate(phase: .began, axis: axis, dx: Int(accumulatedX), dy: Int(accumulatedY))
     }

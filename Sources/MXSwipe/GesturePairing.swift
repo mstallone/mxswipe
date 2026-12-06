@@ -98,6 +98,7 @@ struct GesturePairing: Codable, Equatable, Sendable {
         tcp.connectionDropTime = 5
         let parameters = NWParameters(tls: tls, tcp: tcp)
         parameters.includePeerToPeer = true
+        parameters.acceptLocalOnly = true
         return parameters
     }
 }

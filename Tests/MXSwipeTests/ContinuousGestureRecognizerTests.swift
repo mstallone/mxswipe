@@ -283,6 +283,26 @@ final class ContinuousGestureRecognizerTests: XCTestCase {
         XCTAssertEqual(permissionChecks, 2)
     }
 
+    func testUpwardSwipeAfterRejectedDownwardChecksPermissionOncePerPress() {
+        var permissionChecks = 0
+        let recognizer = ContinuousGestureRecognizer(
+            activationThreshold: 30,
+            downwardActivationThreshold: 45,
+            allowsDownwardGesture: {
+                permissionChecks += 1
+                return false
+            }
+        )
+
+        recognizer.begin()
+        XCTAssertNil(recognizer.ingest(dx: 0, dy: 45))
+        XCTAssertEqual(permissionChecks, 1)
+        let upward = recognizer.ingest(dx: 0, dy: -80)
+        XCTAssertEqual(upward?.phase, .began)
+        XCTAssertEqual(upward?.axis, .vertical)
+        XCTAssertEqual(permissionChecks, 1)
+    }
+
     func testClickPressureMotionInsideDeadZoneDoesNotBeginSwipe() {
         var currentTime = 10.0
         let recognizer = ContinuousGestureRecognizer(

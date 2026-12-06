@@ -68,11 +68,12 @@ final class MXMasterSession: @unchecked Sendable {
 
     private let relay: GestureRelay?
     private let panel: PanelRouter
+    private let hidppInterfaces: @Sendable () -> [any HIDTransport]
     private lazy var thumbScroll = ThumbWheelScrollController(queue: queue, postQueue: scrollQueue)
     private lazy var wheelRouter = ThumbWheelRouter(local: thumbScroll.consume)
     private var onEvent: (@Sendable (SessionEvent) -> Void)?
 
-    private var device: HIDDevice?
+    private var device: (any HIDTransport)?
     private var deviceIndex: UInt8 = 0
     private var activeMode = false
     private var started = false
@@ -89,9 +90,14 @@ final class MXMasterSession: @unchecked Sendable {
     private var recoveryGeneration = 0
     private var recoveryScheduled = false
 
-    init(panelInput: PanelInput = PanelInput(), relay: GestureRelay? = nil) {
+    init(
+        panelInput: PanelInput = PanelInput(),
+        relay: GestureRelay? = nil,
+        hidppInterfaces: @escaping @Sendable () -> [any HIDTransport] = { HIDDevice.hidppInterfaces() }
+    ) {
         panel = PanelRouter { panelInput.consume($0, from: .local) }
         self.relay = relay
+        self.hidppInterfaces = hidppInterfaces
     }
 
     /// Connects to the first MX Master 4 found. In observation mode nothing on the mouse is changed and
@@ -129,10 +135,20 @@ final class MXMasterSession: @unchecked Sendable {
         scrollQueue.sync {}
     }
 
+    /// Reapplies volatile mouse configuration after the Mac wakes, in case a link drop/wake happened
+    /// while USB was suspended and its 0x41 notification was never delivered. If the mouse is asleep and
+    /// doesn't answer, treat it as asleep rather than a fatal recovery failure.
+    func recoverAfterSystemWake() {
+        queue.async { [self] in
+            guard started, activeMode, !asleep else { return }
+            scheduleRecovery(fromSystemWake: true)
+        }
+    }
+
     // MARK: Connecting
 
     private func connect() throws -> ConnectedMouse {
-        let candidates = HIDDevice.hidppInterfaces()
+        let candidates = hidppInterfaces()
         Self.logger.notice("Found \(candidates.count) HID++ interfaces")
         guard !candidates.isEmpty else { throw SessionError.noReceiver }
 
@@ -274,8 +290,8 @@ final class MXMasterSession: @unchecked Sendable {
         return false
     }
 
-    private func disableHaptics(_ index: UInt8) -> Bool {
-        request(index, function: 2, SensePanel.hapticOff, timeout: 1) != nil
+    private func disableHaptics(_ index: UInt8, timeout: TimeInterval = 1) -> Bool {
+        request(index, function: 2, SensePanel.hapticOff, timeout: timeout) != nil
     }
 
     private func setPanelReporting(_ flags: UInt8, timeout: TimeInterval = 1) -> Bool {
@@ -315,8 +331,8 @@ final class MXMasterSession: @unchecked Sendable {
     }
 
     /// Diverts the thumb wheel and asks for uninverted rotation; natural scrolling is applied once, when
-    /// the scroll event is made. Only the writable inversion bit of the original status is kept, and it
-    /// is kept across wakes, so stop restores what the mouse had before this app.
+    /// the scroll event is made. Always restores the wheel to undiverted on stop, keeping only the user's
+    /// inversion bit so an earlier crash or SIGTERM can't lock it diverted.
     private func configureThumbWheel() -> Bool {
         guard let index = findFeature(FeatureID.thumbWheel),
               let info = request(index, function: 0, [])?.parameters, info.count >= 8,
@@ -324,7 +340,7 @@ final class MXMasterSession: @unchecked Sendable {
         let resolution = Int(unsigned16(info[2], info[3]))
         guard resolution > 0 else { return false }
         thumbWheelIndex = index
-        if originalThumbReporting == nil { originalThumbReporting = [status[0] & 1, status[1] & 1] }
+        originalThumbReporting = [0, status[1] & 1]
         thumbScroll.pixelsPerUnit = 1200 / Double(resolution) // 1,200 px per revolution
         thumbScroll.deviceDirection = info[4] == 0 ? -1 : 1
         return divertThumbWheel()
@@ -342,21 +358,23 @@ final class MXMasterSession: @unchecked Sendable {
 
     /// Diversion, haptics and wheel reporting are volatile: the mouse forgets them when its link sleeps,
     /// while the receiver and this session stay open. Reapply them when the receiver says it woke.
-    private func scheduleRecovery() {
+    private func scheduleRecovery(fromSystemWake: Bool = false) {
         guard started, activeMode, !recoveryScheduled else { return }
         recoveryScheduled = true
         recoveryGeneration += 1
         let generation = recoveryGeneration
         cancelThumbScroll()
         cancelGesture()
-        queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.recover(generation: generation, attempt: 0) }
+        queue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.recover(generation: generation, attempt: 0, fromSystemWake: fromSystemWake)
+        }
     }
 
-    private func recover(generation: Int, attempt: Int) {
+    private func recover(generation: Int, attempt: Int, fromSystemWake: Bool) {
         guard started, activeMode, recoveryScheduled, generation == recoveryGeneration else { return }
         // Feature indices and wheel calibration are firmware constants for the connected mouse; reuse them
         // on wake instead of repeating discovery over wireless.
-        let hapticsOff = hapticIndex.map(disableHaptics) == true
+        let hapticsOff = hapticIndex.map { disableHaptics($0, timeout: fromSystemWake ? 2 : 1) } == true
         let diverted = setPanelReporting(SensePanel.divertWithRawXY)
         let thumbWheel = divertThumbWheel()
         if hapticsOff, diverted, thumbWheel {
@@ -366,6 +384,13 @@ final class MXMasterSession: @unchecked Sendable {
             onEvent?(.battery(queryBatteryPercent()))
             return
         }
+        if fromSystemWake {
+            // The mouse likely slept while USB was suspended; wait for its link-up notification.
+            recoveryScheduled = false
+            asleep = true
+            onEvent?(.asleep)
+            return
+        }
         let retryDelays: [TimeInterval] = [0.5, 1.5]
         guard attempt < retryDelays.count else {
             recoveryScheduled = false
@@ -373,7 +398,7 @@ final class MXMasterSession: @unchecked Sendable {
             return
         }
         queue.asyncAfter(deadline: .now() + retryDelays[attempt]) { [weak self] in
-            self?.recover(generation: generation, attempt: attempt + 1)
+            self?.recover(generation: generation, attempt: attempt + 1, fromSystemWake: false)
         }
     }
 
@@ -424,7 +449,7 @@ final class MXMasterSession: @unchecked Sendable {
     }
 
     /// Called on the HID queue. Replies wake the waiting request; everything else goes to the session queue.
-    private func receive(_ bytes: UnsafeBufferPointer<UInt8>, from source: HIDDevice) {
+    private func receive(_ bytes: UnsafeBufferPointer<UInt8>, from source: any HIDTransport) {
         guard let packet = HIDPPPacket.parse(bytes) else { return }
         let request = pendingLock.withLock { () -> PendingRequest? in
             guard let pending, Self.packet(packet, answers: pending.expected) else { return nil }
@@ -470,6 +495,8 @@ final class MXMasterSession: @unchecked Sendable {
             } else {
                 Self.logger.notice("Mouse asleep")
                 asleep = true
+                recoveryGeneration += 1
+                recoveryScheduled = false
                 cancelGesture()
                 cancelThumbScroll()
                 onEvent?(.asleep)
