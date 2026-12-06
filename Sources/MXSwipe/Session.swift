@@ -77,6 +77,7 @@ final class MXMasterSession: @unchecked Sendable {
     private var activeMode = false
     private var started = false
     private var controlsIndex: UInt8?
+    private var hapticIndex: UInt8?
     private var panelDiverted = false
     /// The receiver reported the link down. A mouse forgets its diversion when its link sleeps.
     private var asleep = false
@@ -185,6 +186,7 @@ final class MXMasterSession: @unchecked Sendable {
     private func configure(name: String, isReceiver: Bool) throws -> ConnectedMouse {
         guard panelIsDivertable() else { throw SessionError.configurationFailed("no divertable Sense Panel") }
         let hapticIndex = findFeature(FeatureID.haptic, timeout: 0.8)
+        self.hapticIndex = hapticIndex
         if activeMode {
             guard let hapticIndex else { throw SessionError.configurationFailed("no haptic feature") }
             guard disableHaptics(hapticIndex) else { throw SessionError.configurationFailed("haptics stayed on") }
@@ -221,6 +223,7 @@ final class MXMasterSession: @unchecked Sendable {
         device?.close()
         device = nil
         controlsIndex = nil
+        hapticIndex = nil
         battery = nil
         batterySupportsPercentage = false
         activeMode = false
@@ -324,7 +327,13 @@ final class MXMasterSession: @unchecked Sendable {
         if originalThumbReporting == nil { originalThumbReporting = [status[0] & 1, status[1] & 1] }
         thumbScroll.pixelsPerUnit = 1200 / Double(resolution) // 1,200 px per revolution
         thumbScroll.deviceDirection = info[4] == 0 ? -1 : 1
-        guard request(index, function: 2, [1, 0]) != nil,
+        return divertThumbWheel()
+    }
+
+    /// Reapplies thumb-wheel diversion using the index and calibration already read at connect time.
+    private func divertThumbWheel() -> Bool {
+        guard let index = thumbWheelIndex,
+              request(index, function: 2, [1, 0]) != nil,
               let verified = request(index, function: 1, [])?.parameters, verified.count >= 2 else { return false }
         return verified[0] & 1 == 1 && verified[1] & 1 == 0
     }
@@ -345,10 +354,11 @@ final class MXMasterSession: @unchecked Sendable {
 
     private func recover(generation: Int, attempt: Int) {
         guard started, activeMode, recoveryScheduled, generation == recoveryGeneration else { return }
-        controlsIndex = findFeature(FeatureID.reprogrammableControls)
-        let hapticsOff = findFeature(FeatureID.haptic).map(disableHaptics) == true
-        let diverted = controlsIndex != nil && setPanelReporting(SensePanel.divertWithRawXY)
-        let thumbWheel = configureThumbWheel()
+        // Feature indices and wheel calibration are firmware constants for the connected mouse; reuse them
+        // on wake instead of repeating discovery over wireless.
+        let hapticsOff = hapticIndex.map(disableHaptics) == true
+        let diverted = setPanelReporting(SensePanel.divertWithRawXY)
+        let thumbWheel = divertThumbWheel()
         if hapticsOff, diverted, thumbWheel {
             panelDiverted = true
             recoveryScheduled = false

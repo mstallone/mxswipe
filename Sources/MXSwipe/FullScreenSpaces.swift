@@ -92,9 +92,9 @@ final class FullScreenSpaceKeeper: @unchecked Sendable {
         let displays = displays()
         // One entry means "Displays have separate Spaces" is off, so a Space spans every display.
         let spaces = displays.count > 1 ? Self.fullScreenSpaces(of: displays) : [:]
+        guard !spaces.isEmpty else { return }
         queue.async { [self] in
             if case .open = phase { return }
-            guard !spaces.isEmpty else { return }
             phase = .opening(spaces, deadline: now() + Self.heldGestureTimeout)
             gestureHeld = true
             schedulePoll()

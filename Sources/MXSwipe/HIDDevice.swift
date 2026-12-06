@@ -25,9 +25,48 @@ final class HIDDevice: @unchecked Sendable {
         IOHIDManagerSetDeviceMatching(manager, [kIOHIDVendorIDKey: 0x046D] as CFDictionary)
         guard let devices = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> else { return [] }
         return devices
-            .filter { $0.integer(kIOHIDPrimaryUsagePageKey) >= 0xFF00 && $0.integer(kIOHIDMaxOutputReportSizeKey) >= 20 }
+            .filter(isHIDPPInterface)
             .map(HIDDevice.init)
             .sorted { ($0.productID, $0.usagePage, $0.usage) < ($1.productID, $1.usagePage, $1.usage) }
+    }
+
+    private static func isHIDPPInterface(_ device: IOHIDDevice) -> Bool {
+        device.integer(kIOHIDPrimaryUsagePageKey) >= 0xFF00 && device.integer(kIOHIDMaxOutputReportSizeKey) >= 20
+    }
+
+    /// Fires once when any Logitech HID++ interface is present or plugged in, without opening any device.
+    /// Replaces periodic polling while no receiver is attached.
+    final class ArrivalWatcher: @unchecked Sendable {
+        private final class State: @unchecked Sendable {
+            let onArrival: @Sendable () -> Void
+            var fired = false
+            init(_ onArrival: @escaping @Sendable () -> Void) { self.onArrival = onArrival }
+        }
+
+        private let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+
+        init(onArrival: @escaping @Sendable () -> Void) {
+            let queue = DispatchQueue(label: "com.mattstallone.mxmasterinput.hid-watch", qos: .utility)
+            // Retained until the cancel handler runs, so `deinit` can cancel without blocking the caller.
+            let context = Unmanaged.passRetained(State(onArrival)).toOpaque()
+            IOHIDManagerSetDeviceMatching(manager, [kIOHIDVendorIDKey: 0x046D] as CFDictionary)
+            IOHIDManagerSetDispatchQueue(manager, queue)
+            IOHIDManagerRegisterDeviceMatchingCallback(manager, { context, _, _, device in
+                guard let context, HIDDevice.isHIDPPInterface(device) else { return }
+                let state = Unmanaged<State>.fromOpaque(context).takeUnretainedValue()
+                guard !state.fired else { return }
+                state.fired = true
+                state.onArrival()
+            }, context)
+            IOHIDManagerSetCancelHandler(manager) {
+                Unmanaged<State>.fromOpaque(context).release()
+            }
+            IOHIDManagerActivate(manager)
+        }
+
+        deinit {
+            IOHIDManagerCancel(manager)
+        }
     }
 
     private init(_ device: IOHIDDevice) {

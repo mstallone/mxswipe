@@ -17,6 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case failed(String, retrying: Bool)
     }
 
+    enum Retry { case none, timer, onArrival }
+
     private static let logger = Logger(subsystem: "com.mattstallone.mxmasterinput", category: "App")
     private let panel = PanelInput()
     private lazy var relay = GestureRelay { [panel] in panel.consume($0, from: .remote) }
@@ -30,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var retry: Task<Void, Never>?
     private var retryDelay: Duration = .seconds(2)
     private var permissionWatch: Timer?
+    private var arrivalWatch: HIDDevice.ArrivalWatcher?
     /// Set while a session is running, even when a failure is shown, so later events can still update
     /// the menu: a wake that succeeds after one that failed, or the receiver being unplugged.
     private var mouseName: String?
@@ -214,7 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func systemDidWake() {
-        if case .failed = status { connect() }
+        if case .failed = status, arrivalWatch == nil { connect() }
     }
 
     // MARK: Session
@@ -222,6 +225,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func connect() {
         connection?.cancel()
         retry?.cancel()
+        permissionWatch?.invalidate()
+        permissionWatch = nil
+        arrivalWatch = nil
         mouseName = nil
         guard CGPreflightPostEventAccess() else {
             runRelay(nil)
@@ -248,7 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } catch {
                 guard !Task.isCancelled else { return }
                 Self.logger.error("Connect failed: \(String(describing: error), privacy: .public)")
-                fail(error.localizedDescription, retrying: Self.fixesItself(error))
+                fail(error.localizedDescription, retry: Self.retryMode(for: error))
             }
         }
     }
@@ -260,6 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         retryDelay = .seconds(2)
         permissionWatch?.invalidate()
         permissionWatch = nil
+        arrivalWatch = nil
         runRelay(nil)
         status = .off
         Task { await session.stop() }
@@ -272,35 +279,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case let .battery(percent): status = .connected(name: name, battery: percent, asleep: false)
         case .asleep: status = .connected(name: name, battery: nil, asleep: true)
         case .awake: status = .connected(name: name, battery: battery, asleep: false)
-        case .recoveryFailed: fail("It woke but didn’t accept its configuration.", retrying: false)
+        case .recoveryFailed: fail("It woke but didn’t accept its configuration.", retry: .none)
         case .receiverRemoved:
             mouseName = nil
-            fail(SessionError.noReceiver.localizedDescription, retrying: true)
+            fail(SessionError.noReceiver.localizedDescription, retry: .onArrival)
         }
     }
 
-    /// Shows the failure, and for causes that resolve on their own, reconnects with a growing delay.
-    private func fail(_ message: String, retrying: Bool) {
-        status = .failed(message, retrying: retrying)
-        guard retrying else { return }
-        let delay = retryDelay
-        retryDelay = min(retryDelay * 2, .seconds(10))
-        retry = Task {
-            try? await Task.sleep(for: delay)
-            if !Task.isCancelled { connect() }
+    /// Shows the failure, and for causes that resolve on their own, waits for a receiver to arrive or
+    /// reconnects with a growing delay.
+    private func fail(_ message: String, retry mode: Retry) {
+        status = .failed(message, retrying: mode != .none)
+        switch mode {
+        case .none:
+            return
+        case .onArrival:
+            retryDelay = .seconds(2)
+            arrivalWatch = HIDDevice.ArrivalWatcher { [weak self] in
+                // Brief settle window so newly enumerated USB/Bluetooth HID++ interfaces finish coming up.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    guard let self, self.arrivalWatch != nil else { return }
+                    self.connect()
+                }
+            }
+        case .timer:
+            let delay = retryDelay
+            retryDelay = min(retryDelay * 2, .seconds(10))
+            retry = Task {
+                try? await Task.sleep(for: delay)
+                if !Task.isCancelled { connect() }
+            }
         }
     }
 
-    private static func fixesItself(_ error: Error) -> Bool {
+    private static func retryMode(for error: Error) -> Retry {
         switch error as? SessionError {
-        case .noReceiver, .noMouse: true
-        default: false
+        case .noReceiver: .onArrival
+        case .noMouse: .timer
+        default: .none
         }
     }
 
     /// Accessibility is granted in System Settings while the app runs; start as soon as it is.
     private func watchForAccessibility() {
-        permissionWatch?.invalidate()
         permissionWatch = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
             guard CGPreflightPostEventAccess() else { return }
             timer.invalidate()
