@@ -13,7 +13,7 @@ final class HIDDevice: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.mattstallone.mxmasterinput.hid", qos: .userInteractive)
     private let bufferSize: Int
     private let buffer: UnsafeMutablePointer<UInt8>
-    private var onReport: (@Sendable (Data) -> Void)?
+    private var onReport: (@Sendable (UnsafeBufferPointer<UInt8>) -> Void)?
     private var onRemoval: (@Sendable () -> Void)?
     private var cancelled: DispatchSemaphore?
 
@@ -45,7 +45,8 @@ final class HIDDevice: @unchecked Sendable {
         buffer.deallocate()
     }
 
-    func open(onReport: @escaping @Sendable (Data) -> Void, onRemoval: @escaping @Sendable () -> Void) throws {
+    func open(onReport: @escaping @Sendable (UnsafeBufferPointer<UInt8>) -> Void,
+              onRemoval: @escaping @Sendable () -> Void) throws {
         let result = IOHIDDeviceOpen(device, IOOptionBits(kIOHIDOptionsTypeNone))
         guard result == kIOReturnSuccess else { throw HIDError(operation: "IOHIDDeviceOpen", result: result) }
         self.onReport = onReport
@@ -54,7 +55,8 @@ final class HIDDevice: @unchecked Sendable {
         IOHIDDeviceSetDispatchQueue(device, queue)
         IOHIDDeviceRegisterInputReportCallback(device, buffer, bufferSize, { context, result, _, _, _, report, length in
             guard result == kIOReturnSuccess, let context, length > 0 else { return }
-            Unmanaged<HIDDevice>.fromOpaque(context).takeUnretainedValue().onReport?(Data(bytes: report, count: length))
+            let bytes = UnsafeBufferPointer(start: report, count: length)
+            Unmanaged<HIDDevice>.fromOpaque(context).takeUnretainedValue().onReport?(bytes)
         }, context)
         IOHIDDeviceRegisterRemovalCallback(device, { context, _, _ in
             guard let context else { return }

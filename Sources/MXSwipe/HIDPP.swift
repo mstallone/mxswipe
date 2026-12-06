@@ -32,16 +32,20 @@ struct HIDPPPacket: Equatable, Sendable {
     }
 
     static func parse(_ data: Data) -> HIDPPPacket? {
-        let bytes = [UInt8](data)
-        let offset = bytes.first == shortReportID || bytes.first == longReportID ? 1 : 0
+        data.withUnsafeBytes { parse($0.bindMemory(to: UInt8.self)) }
+    }
+
+    static func parse(_ bytes: UnsafeBufferPointer<UInt8>) -> HIDPPPacket? {
+        guard let first = bytes.first else { return nil }
+        let offset = first == shortReportID || first == longReportID ? 1 : 0
         guard bytes.count >= max(4, offset + 3) else { return nil }
         return HIDPPPacket(
-            reportID: offset == 1 ? bytes[0] : nil,
+            reportID: offset == 1 ? first : nil,
             deviceIndex: bytes[offset],
             featureIndex: bytes[offset + 1],
             function: bytes[offset + 2] >> 4,
             softwareID: bytes[offset + 2] & 0x0F,
-            parameters: Array(bytes.dropFirst(offset + 3))
+            parameters: Array(bytes[(offset + 3)...])
         )
     }
 

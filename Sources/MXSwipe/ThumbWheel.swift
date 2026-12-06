@@ -103,7 +103,7 @@ final class ThumbWheelScrollController: @unchecked Sendable {
     private let smoothingFrames: Int
     private let post: (CGEvent) -> Void
     private let naturalScrolling: () -> Bool
-    private let pointerLocation: () -> CGPoint
+    private let pointerLocation: (() -> CGPoint)?
     private let eventSource = makeEventSource()
     private var timer: DispatchSourceTimer?
     private let postsInFlight = Atomic<Int>(0)
@@ -119,7 +119,7 @@ final class ThumbWheelScrollController: @unchecked Sendable {
         queue: DispatchQueue? = nil,
         postQueue: DispatchQueue? = nil,
         smoothingFrames: Int = 4,
-        pointerLocation: @escaping () -> CGPoint = { CGEvent(source: nil)?.location ?? .zero },
+        pointerLocation: (() -> CGPoint)? = nil,
         naturalScrolling: @escaping () -> Bool = isNaturalScrollingEnabled,
         post: @escaping (CGEvent) -> Void = { $0.post(tap: .cgSessionEventTap) }
     ) {
@@ -181,7 +181,7 @@ final class ThumbWheelScrollController: @unchecked Sendable {
         if beganPosted { send(delta: 0, phase: cancelled ? .cancelled : .ended) }
         timer?.cancel()
         timer = nil
-        pendingFrames.removeAll()
+        pendingFrames.removeAll(keepingCapacity: true)
         isActive = false
         beganPosted = false
         ending = false
@@ -239,10 +239,11 @@ final class ThumbWheelScrollController: @unchecked Sendable {
     }
 
     private func stampAndPost(_ event: CGEvent) {
-        // Sample the pointer and modifiers for every frame, including the final one, so the scroll lands
-        // where the pointer is now rather than where the gesture started.
-        event.location = pointerLocation()
-        event.flags = CGEvent(source: nil)?.flags ?? []
+        // Sample the pointer and modifiers from one system event, so the scroll lands where the
+        // pointer is now without querying WindowServer twice per 120 Hz frame.
+        let current = CGEvent(source: nil)
+        event.location = pointerLocation?() ?? current?.location ?? .zero
+        event.flags = current?.flags ?? []
         post(event)
     }
 

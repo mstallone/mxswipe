@@ -8,7 +8,7 @@ let appName = "MXSwipe"
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    enum Status {
+    enum Status: Equatable {
         case off
         case needsAccessibility
         case connecting
@@ -35,7 +35,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var mouseName: String?
 
     private var status = Status.off {
-        didSet { hub?.update() }
+        didSet {
+            if status != oldValue { hub?.update() }
+        }
     }
 
     private var isEnabled: Bool {
@@ -176,7 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         relayStatus = .connecting
         relay.configure(desired) { [weak self] message in
             DispatchQueue.main.async {
-                guard let self, self.runningPairing == desired else { return }
+                guard let self, self.runningPairing == desired, self.relayStatus != message else { return }
                 self.relayStatus = message
                 self.hub?.update()
             }
@@ -257,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mouseName = nil
         retryDelay = .seconds(2)
         permissionWatch?.invalidate()
+        permissionWatch = nil
         runRelay(nil)
         status = .off
         Task { await session.stop() }
