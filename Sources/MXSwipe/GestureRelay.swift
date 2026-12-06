@@ -169,12 +169,17 @@ final class GestureRelay: @unchecked Sendable {
             guard let self, let connection, connections.contains(where: { $0 === connection }) else { return }
             switch state {
             case .ready:
-                guard active == nil,
-                      let tls = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
+                guard let tls = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
                       sec_protocol_metadata_get_negotiated_tls_ciphersuite(tls.securityProtocolMetadata) == GesturePairing.cipher
                 else {
                     connection.cancel()
                     return
+                }
+                if let previous = active {
+                    // Only a newly authenticated peer may replace a half-open connection on the receiver.
+                    connections.removeAll { $0 === previous }
+                    previous.cancel()
+                    cancelReceivedInput()
                 }
                 active = connection
                 retryDelay = 2

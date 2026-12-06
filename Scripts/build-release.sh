@@ -38,8 +38,9 @@ readonly ARCHIVE="$OUT/$PRODUCT-$VERSION-macOS.zip"
 
 printf 'Building %s %s for arm64 and x86_64...\n' "$PRODUCT" "$VERSION"
 cd "$ROOT"
-swift build -c release --arch arm64 --arch x86_64
-"$SCRIPT_DIR/build-app.sh" "$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/$PRODUCT" "$APP" "$VERSION"
+build_flags=(-c release --only-use-versions-from-resolved-file --arch arm64 --arch x86_64)
+swift build "${build_flags[@]}"
+"$SCRIPT_DIR/build-app.sh" "$(swift build "${build_flags[@]}" --show-bin-path)/$PRODUCT" "$APP" "$VERSION"
 
 ARCHS="$(lipo -archs "$APP/Contents/MacOS/$PRODUCT")"
 [[ " $ARCHS " == *" arm64 "* && " $ARCHS " == *" x86_64 "* ]] || fail "expected a universal binary, got: $ARCHS"

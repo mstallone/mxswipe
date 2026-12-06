@@ -79,9 +79,10 @@ final class PanelInput: @unchecked Sendable {
     private let output: PanelGestureOutput
     private var owner: Source?
 
-    convenience init() {
+    convenience init(onAccessLost: (@Sendable () -> Void)? = nil) {
         let spaces = DispatchQueue(label: "com.mattstallone.mxmasterinput.spaces", qos: .userInitiated)
-        self.init(dock: DockSwipeController(spaceKeeper: FullScreenSpaceKeeper(queue: spaces)))
+        self.init(dock: DockSwipeController(spaceKeeper: FullScreenSpaceKeeper(queue: spaces),
+                                            onAccessLost: onAccessLost))
     }
 
     init(dock: DockSwipeController) {

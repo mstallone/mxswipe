@@ -1,9 +1,21 @@
 import Foundation
 import IOKit.hid
 
+/// Transport abstraction for a vendor-defined HID++ interface so `MXMasterSession` can be unit-tested.
+protocol HIDTransport: AnyObject, Sendable {
+    var productID: Int { get }
+    var usagePage: Int { get }
+    var usage: Int { get }
+    var transport: String { get }
+    func open(onReport: @escaping @Sendable (UnsafeBufferPointer<UInt8>) -> Void,
+              onRemoval: @escaping @Sendable () -> Void) throws
+    func send(_ report: Data) throws
+    func close()
+}
+
 /// One Logitech vendor-defined HID collection, the interface that carries HID++. Input reports and
 /// removal are delivered on a private serial queue. An opened device cannot be reopened; enumerate again.
-final class HIDDevice: @unchecked Sendable {
+final class HIDDevice: HIDTransport, @unchecked Sendable {
     let productID: Int
     let usagePage: Int
     let usage: Int
@@ -58,8 +70,11 @@ final class HIDDevice: @unchecked Sendable {
                 state.fired = true
                 state.onArrival()
             }, context)
+            let manager = self.manager
             IOHIDManagerSetCancelHandler(manager) {
                 Unmanaged<State>.fromOpaque(context).release()
+                // SDK contract (IOHIDManager.h): release the manager only after the cancel handler runs.
+                withExtendedLifetime(manager) {}
             }
             IOHIDManagerActivate(manager)
         }

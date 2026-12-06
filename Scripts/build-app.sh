@@ -28,7 +28,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Framewor
 # stamp, so restamp it with the SDK actually used, keeping the deployment target.
 SDK="$(xcrun --sdk macosx --show-sdk-version)"
 vtool -set-build-version macos 26.0 "$SDK" -replace -output "$APP/Contents/MacOS/MXSwipe" "$BINARY"
-install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/MXSwipe" 2>/dev/null
+install_name_tool -add_rpath @executable_path/../Frameworks "$APP/Contents/MacOS/MXSwipe"
 ditto "$SPARKLE" "$APP/Contents/Frameworks/Sparkle.framework"
 cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
 sed "s/__VERSION__/$VERSION/g" "$ROOT/Resources/Info.plist" >"$APP/Contents/Info.plist"
