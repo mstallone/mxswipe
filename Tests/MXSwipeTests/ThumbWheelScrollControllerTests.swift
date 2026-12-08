@@ -18,6 +18,21 @@ final class ThumbWheelScrollControllerTests: XCTestCase {
             XCTAssertEqual(event.phase, expected)
             XCTAssertEqual(event.momentumPhase, [])
         }
+        for (momentum, expected) in [
+            (ThumbWheelScrollController.MomentumPhase.begin, NSEvent.Phase.began),
+            (.end, .ended),
+        ] {
+            let cg = try XCTUnwrap(ThumbWheelScrollController.makeEvent(
+                delta: 0, phase: .none, momentum: momentum
+            ))
+            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+            XCTAssertEqual(event.type, .scrollWheel)
+            XCTAssertTrue(event.hasPreciseScrollingDeltas)
+            XCTAssertEqual(event.scrollingDeltaX, 0)
+            XCTAssertEqual(event.scrollingDeltaY, 0)
+            XCTAssertEqual(event.phase, [])
+            XCTAssertEqual(event.momentumPhase, expected)
+        }
     }
 
     func testPointerMovementIsResampledThroughoutBufferedScrollAndRelease() throws {
@@ -34,6 +49,7 @@ final class ThumbWheelScrollControllerTests: XCTestCase {
         }
         XCTAssertEqual(locations, [CGPoint(x: 100, y: 100), CGPoint(x: 150, y: 120),
                                    CGPoint(x: 200, y: 140), CGPoint(x: 250, y: 160),
+                                   CGPoint(x: 250, y: 160), CGPoint(x: 250, y: 160),
                                    CGPoint(x: 250, y: 160)])
         XCTAssertFalse(controller.isActive)
 
@@ -98,7 +114,9 @@ final class ThumbWheelScrollControllerTests: XCTestCase {
                 } else {
                     XCTAssertGreaterThan(scrollView.contentView.bounds.origin.x, 500)
                 }
-                controller.finish()
+                // Headless XCTest has no running NSEvent thread, so cancel instead of feeding momentum
+                // into AppKit's concurrent VBL scroll monitor.
+                controller.finish(cancelled: true)
                 withExtendedLifetime(window) {}
             }
         }
@@ -113,8 +131,9 @@ final class ThumbWheelScrollControllerTests: XCTestCase {
         controller.consume(try report(delta: -1, state: 2))
         controller.advanceFrame()
         controller.consume(try report(delta: 0, state: 3))
-        XCTAssertEqual(events.map(\.phase), [.began, .changed, .ended])
-        XCTAssertEqual(events.map(\.scrollingDeltaX), [-20, 10, 0])
+        XCTAssertEqual(events.map(\.phase), [.began, .changed, .ended, [], []])
+        XCTAssertEqual(events.map(\.momentumPhase), [[], [], [], .began, .ended])
+        XCTAssertEqual(events.map(\.scrollingDeltaX), [-20, 10, 0, 0, 0])
         XCTAssertFalse(controller.isActive)
     }
 
@@ -130,7 +149,8 @@ final class ThumbWheelScrollControllerTests: XCTestCase {
         for _ in 0 ..< 4 { controller.advanceFrame() }
         XCTAssertEqual(events.map(\.scrollingDeltaX).reduce(0, +), -10)
         XCTAssertEqual(events.first?.phase, .began)
-        XCTAssertEqual(events.last?.phase, .ended)
+        XCTAssertEqual(events.dropLast(2).last?.phase, .ended)
+        XCTAssertEqual(events.suffix(2).map(\.momentumPhase), [.began, .ended])
         XCTAssertFalse(controller.isActive)
     }
 
@@ -147,7 +167,8 @@ final class ThumbWheelScrollControllerTests: XCTestCase {
         XCTAssertEqual(events.map(\.scrollingDeltaX).reduce(0, +), -20)
         XCTAssertTrue(events.dropFirst(reversalIndex).allSatisfy { $0.scrollingDeltaX >= 0 })
         XCTAssertEqual(events.filter { $0.phase == .began }.count, 1)
-        XCTAssertEqual(events.last?.phase, .ended)
+        XCTAssertEqual(events.dropLast(2).last?.phase, .ended)
+        XCTAssertEqual(events.suffix(2).map(\.momentumPhase), [.began, .ended])
     }
 
     func testCancellationDiscardsBufferedMotion() throws {
@@ -159,6 +180,7 @@ final class ThumbWheelScrollControllerTests: XCTestCase {
         controller.finish(cancelled: true)
         for _ in 0 ..< 8 { controller.advanceFrame() }
         XCTAssertEqual(events.map(\.phase), [.began, .cancelled])
+        XCTAssertEqual(events.map(\.momentumPhase), [[], []])
     }
 
     func testTouchOnlyReportsDoNotStartScrolling() throws {
@@ -180,7 +202,8 @@ final class ThumbWheelScrollControllerTests: XCTestCase {
         controller.finish()
         controller.consume(try report(delta: 1, state: 2))
         controller.finish(cancelled: true)
-        XCTAssertEqual(events.map(\.phase), [.began, .ended, .began, .cancelled])
+        XCTAssertEqual(events.map(\.phase), [.began, .ended, [], [], .began, .cancelled])
+        XCTAssertEqual(events.map(\.momentumPhase), [[], [], .began, .ended, [], []])
     }
 
     func testNaturalScrollingIsFrozenUntilNextGesture() throws {
@@ -195,7 +218,7 @@ final class ThumbWheelScrollControllerTests: XCTestCase {
         controller.consume(try report(delta: 1, state: 2))
         controller.finish()
         controller.consume(try report(delta: 1, state: 1))
-        XCTAssertEqual(deltas, [-10, -10, 0, 10])
+        XCTAssertEqual(deltas, [-10, -10, 0, 0, 0, 10])
         controller.finish(cancelled: true)
     }
 

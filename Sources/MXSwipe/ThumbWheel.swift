@@ -91,7 +91,8 @@ final class ThumbWheelRouter {
 /// Each wheel step is spread over a few 120 Hz frames. Confined to the session queue, which also runs
 /// its frame timer.
 final class ThumbWheelScrollController: @unchecked Sendable {
-    enum Phase: Int64 { case began = 1, changed = 2, ended = 4, cancelled = 8 }
+    enum Phase: Int64 { case none = 0, began = 1, changed = 2, ended = 4, cancelled = 8 }
+    enum MomentumPhase: Int64 { case none = 0, begin = 1, `continue` = 2, end = 3 }
 
     /// Set from the device's reported resolution and direction when the wheel is configured.
     var pixelsPerUnit = 10.0
@@ -178,7 +179,15 @@ final class ThumbWheelScrollController: @unchecked Sendable {
             ending = true
             return
         }
-        if beganPosted { send(delta: 0, phase: cancelled ? .cancelled : .ended) }
+        if beganPosted {
+            send(delta: 0, phase: cancelled ? .cancelled : .ended)
+            // Close the momentum phase with zero travel, matching trackpad gestures so AppKit and
+            // Chromium scroll state machines don't stay open waiting for momentum after a release.
+            if !cancelled {
+                send(delta: 0, phase: .none, momentum: .begin)
+                send(delta: 0, phase: .none, momentum: .end)
+            }
+        }
         timer?.cancel()
         timer = nil
         pendingFrames.removeAll(keepingCapacity: true)
@@ -227,8 +236,8 @@ final class ThumbWheelScrollController: @unchecked Sendable {
         timer.resume()
     }
 
-    private func send(delta: Double, phase: Phase) {
-        guard let event = Self.makeEvent(delta: delta, phase: phase, source: eventSource) else { return }
+    private func send(delta: Double, phase: Phase, momentum: MomentumPhase = .none) {
+        guard let event = Self.makeEvent(delta: delta, phase: phase, momentum: momentum, source: eventSource) else { return }
         guard let postQueue else { return stampAndPost(event) }
         nonisolated(unsafe) let unsentEvent = event
         postsInFlight.add(1, ordering: .relaxed)
@@ -260,7 +269,12 @@ final class ThumbWheelScrollController: @unchecked Sendable {
     /// Deltas are held to what the event's integer field can carry, however many frames were buffered.
     private static let wheelLimit = Double(Int32.max)
 
-    static func makeEvent(delta: Double, phase: Phase, source: CGEventSource? = nil) -> CGEvent? {
+    static func makeEvent(
+        delta: Double,
+        phase: Phase,
+        momentum: MomentumPhase = .none,
+        source: CGEventSource? = nil
+    ) -> CGEvent? {
         guard let source = source ?? makeEventSource(),
               let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
                                   wheel1: 0, wheel2: Int32(max(-wheelLimit, min(wheelLimit, delta.rounded()))), wheel3: 0) else { return nil }
@@ -268,7 +282,7 @@ final class ThumbWheelScrollController: @unchecked Sendable {
         // The line delta keeps the initializer's fixed-point value; precise consumers read this one.
         event.setDoubleValueField(.scrollWheelEventPointDeltaAxis2, value: delta)
         event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase.rawValue)
-        event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: 0)
+        event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum.rawValue)
         return event
     }
 }
