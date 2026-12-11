@@ -410,9 +410,8 @@ final class MXMasterSession: @unchecked Sendable {
         guard attempt < retryDelays.count else {
             recoveryScheduled = false
             if fromSystemWake, !isReceiver {
-                // Direct (non-receiver) connections never send 0x41 link-up notifications, so stop and
-                // let the app reconnect once the mouse answers again. Skip restore requests if the mouse
-                // wasn't answering at all so we don't wait another 2.5 s on timeouts.
+                // Direct connections don't send 0x41 link-up notifications; stop and let the app reconnect.
+                // Skip restore when the mouse isn't answering.
                 let onEvent = onEvent
                 stopOnQueue(restore: hapticsOff)
                 onEvent?(.connectionLost)

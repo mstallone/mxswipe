@@ -209,9 +209,9 @@ extension FullScreenSpaceKeeper {
         }()
     }
 
-    /// Each display's Spaces, or nothing on a macOS not yet validated.
+    /// Each display's Spaces, or empty on untested macOS versions.
     static func managedDisplays() -> [Display] {
-        // Like the DockSwipe layouts, these are private; each major release needs revalidating.
+        // Private SkyLight APIs; test on new major macOS versions before bumping the cap.
         if #available(macOS 28, *) { return [] }
         guard let skyLight = SkyLight.shared,
               let entries = skyLight.copyManagedDisplaySpaces(skyLight.connection)?.takeRetainedValue() as? [[String: Any]]

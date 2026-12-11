@@ -211,9 +211,9 @@ final class DockSwipeController: @unchecked Sendable {
 // MARK: Posting
 
 extension DockSwipeController {
-    /// Posts a swipe to the Dock. Returns false when this macOS has no validated event layout for it.
+    /// Posts a swipe to the Dock. Returns false on untested macOS versions.
     static func post(_ swipe: Swipe) -> Bool {
-        // The event layouts are private and change between major releases; each needs revalidating.
+        // Private event layouts change across major macOS versions; test before bumping the cap.
         if #available(macOS 28, *) { return false }
         // `CGPreflightPostEventAccess` performs a ~2 ms TCC IPC; check once when a swipe begins,
         // since `usesKeyboardFallback` gates all later phases.
@@ -231,7 +231,7 @@ extension DockSwipeController {
     }
 
     /// The macOS 26 DockSwipe: a pair of CGEvents with private fields. Verified against the active Space
-    /// on 25F84; the field layout was informed by Mac Mouse Fix's published reverse engineering.
+    /// on 25F84, based on Mac Mouse Fix's reverse engineering.
     static func legacyEvents(for swipe: Swipe) -> (dock: CGEvent, gesture: CGEvent)? {
         guard let dock = CGEvent(source: nil), let gesture = CGEvent(source: nil) else { return nil }
         func set(_ event: CGEvent, _ field: UInt32, _ value: Double) {
