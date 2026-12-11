@@ -10,6 +10,8 @@ enum SessionEvent: Sendable {
     case awake
     /// The mouse woke, but it rejected its configuration.
     case recoveryFailed
+    /// A directly connected mouse stopped responding after system wake. The session has stopped.
+    case connectionLost
     /// The receiver was unplugged. The session has stopped.
     case receiverRemoved
 }
@@ -50,7 +52,7 @@ final class MXMasterSession: @unchecked Sendable {
     private static let logger = Logger(subsystem: "com.mattstallone.mxmasterinput", category: "HID")
 
     private enum ExpectedReply {
-        case feature(deviceIndex: UInt8, featureIndex: UInt8, function: UInt8)
+        case feature(deviceIndex: UInt8, featureIndex: UInt8, function: UInt8, softwareID: UInt8)
         case receiverRegister(command: UInt8, address: UInt8)
     }
 
@@ -75,6 +77,8 @@ final class MXMasterSession: @unchecked Sendable {
 
     private var device: (any HIDTransport)?
     private var deviceIndex: UInt8 = 0
+    private var isReceiver = false
+    private var nextSoftwareID = HIDPPPacket.softwareID
     private var activeMode = false
     private var started = false
     private var controlsIndex: UInt8?
@@ -152,6 +156,7 @@ final class MXMasterSession: @unchecked Sendable {
         Self.logger.notice("Found \(candidates.count) HID++ interfaces")
         guard !candidates.isEmpty else { throw SessionError.noReceiver }
 
+        var openedAny = false
         var openError: Error?
         for candidate in candidates {
             Self.logger.notice("""
@@ -173,6 +178,7 @@ final class MXMasterSession: @unchecked Sendable {
                 openError = error
                 continue
             }
+            openedAny = true
             device = candidate
 
             // A receiver has up to six paired devices; a directly connected device answers at 0xFF.
@@ -189,13 +195,14 @@ final class MXMasterSession: @unchecked Sendable {
                     controlsIndex = nil
                     continue
                 }
+                self.isReceiver = isReceiver
                 return try configure(name: name, isReceiver: isReceiver)
             }
             candidate.close()
             device = nil
             controlsIndex = nil
         }
-        if let openError { throw SessionError.unableToOpen(openError.localizedDescription) }
+        if !openedAny, let openError { throw SessionError.unableToOpen(openError.localizedDescription) }
         throw SessionError.noMouse
     }
 
@@ -217,12 +224,12 @@ final class MXMasterSession: @unchecked Sendable {
                               hapticDisabled: activeMode, panelDiverted: panelDiverted)
     }
 
-    private func stopOnQueue() {
+    private func stopOnQueue(restore: Bool = true) {
         recoveryGeneration += 1
         recoveryScheduled = false
         cancelGesture()
         cancelThumbScroll()
-        if !asleep {
+        if restore, !asleep {
             // The first request after an idle stretch waits for the link to wake, which can take most
             // of a second; the second finds it awake.
             var timeout = 2.0
@@ -236,6 +243,7 @@ final class MXMasterSession: @unchecked Sendable {
         originalThumbReporting = nil
         panelDiverted = false
         asleep = false
+        isReceiver = false
         device?.close()
         device = nil
         controlsIndex = nil
@@ -282,9 +290,17 @@ final class MXMasterSession: @unchecked Sendable {
 
     private func panelIsDivertable() -> Bool {
         guard let controlsIndex, let count = request(controlsIndex, function: 0, [])?.parameters.first else { return false }
+        var consecutiveMisses = 0
         for index in 0 ..< min(Int(count), 32) {
-            guard let info = request(controlsIndex, function: 1, [UInt8(index)], timeout: 0.5)?.parameters,
-                  info.count >= 9, unsigned16(info[0], info[1]) == SensePanel.controlID else { continue }
+            let reply = request(controlsIndex, function: 1, [UInt8(index)], timeout: 0.8)
+                ?? request(controlsIndex, function: 1, [UInt8(index)], timeout: 0.8)
+            guard let info = reply?.parameters else {
+                consecutiveMisses += 1
+                if consecutiveMisses >= 2 { return false }
+                continue
+            }
+            consecutiveMisses = 0
+            guard info.count >= 9, unsigned16(info[0], info[1]) == SensePanel.controlID else { continue }
             return info[4] & 0x20 != 0 // divertable
         }
         return false
@@ -374,17 +390,16 @@ final class MXMasterSession: @unchecked Sendable {
         guard started, activeMode, recoveryScheduled, generation == recoveryGeneration else { return }
         // Feature indices and wheel calibration are firmware constants for the connected mouse; reuse them
         // on wake instead of repeating discovery over wireless.
-        let hapticsOff = hapticIndex.map { disableHaptics($0, timeout: fromSystemWake ? 2 : 1) } == true
-        let diverted = setPanelReporting(SensePanel.divertWithRawXY)
-        let thumbWheel = divertThumbWheel()
-        if hapticsOff, diverted, thumbWheel {
+        let hapticsOff = hapticIndex.map { disableHaptics($0, timeout: fromSystemWake && attempt == 0 ? 2 : 1) } == true
+        let recovered = hapticsOff && setPanelReporting(SensePanel.divertWithRawXY) && divertThumbWheel()
+        if recovered {
             panelDiverted = true
             recoveryScheduled = false
             onEvent?(.awake)
             onEvent?(.battery(queryBatteryPercent()))
             return
         }
-        if fromSystemWake {
+        if fromSystemWake, isReceiver, !hapticsOff {
             // The mouse likely slept while USB was suspended; wait for its link-up notification.
             recoveryScheduled = false
             asleep = true
@@ -394,19 +409,34 @@ final class MXMasterSession: @unchecked Sendable {
         let retryDelays: [TimeInterval] = [0.5, 1.5]
         guard attempt < retryDelays.count else {
             recoveryScheduled = false
-            onEvent?(.recoveryFailed)
+            if fromSystemWake, !isReceiver {
+                // Direct (non-receiver) connections never send 0x41 link-up notifications, so stop and
+                // let the app reconnect once the mouse answers again. Skip restore requests if the mouse
+                // wasn't answering at all so we don't wait another 2.5 s on timeouts.
+                let onEvent = onEvent
+                stopOnQueue(restore: hapticsOff)
+                onEvent?(.connectionLost)
+            } else {
+                onEvent?(.recoveryFailed)
+            }
             return
         }
         queue.asyncAfter(deadline: .now() + retryDelays[attempt]) { [weak self] in
-            self?.recover(generation: generation, attempt: attempt + 1, fromSystemWake: false)
+            self?.recover(generation: generation, attempt: attempt + 1, fromSystemWake: fromSystemWake)
         }
     }
 
     // MARK: Requests
 
     private func request(_ featureIndex: UInt8, function: UInt8, _ parameters: [UInt8], timeout: TimeInterval = 0.8) -> HIDPPPacket? {
-        let report = HIDPPPacket.request(deviceIndex: deviceIndex, featureIndex: featureIndex, function: function, parameters: parameters)
-        let expected = ExpectedReply.feature(deviceIndex: deviceIndex, featureIndex: featureIndex, function: function)
+        let softwareID = nextSoftwareID
+        nextSoftwareID = softwareID == HIDPPPacket.softwareIDRange.upperBound
+            ? HIDPPPacket.softwareIDRange.lowerBound
+            : softwareID + 1
+        let report = HIDPPPacket.request(deviceIndex: deviceIndex, featureIndex: featureIndex,
+                                         function: function, parameters: parameters, softwareID: softwareID)
+        let expected = ExpectedReply.feature(deviceIndex: deviceIndex, featureIndex: featureIndex,
+                                             function: function, softwareID: softwareID)
         guard let reply = send(report, expecting: expected, timeout: timeout), !reply.isError else { return nil }
         return reply
     }
@@ -472,10 +502,10 @@ final class MXMasterSession: @unchecked Sendable {
 
     private static func packet(_ packet: HIDPPPacket, answers expected: ExpectedReply) -> Bool {
         switch expected {
-        case let .feature(deviceIndex, featureIndex, function):
+        case let .feature(deviceIndex, featureIndex, function, softwareID):
             guard packet.deviceIndex == deviceIndex else { return false }
-            if packet.isError { return packet.parameters.first.map { $0 & 0x0F == HIDPPPacket.softwareID } == true }
-            return packet.featureIndex == featureIndex && packet.softwareID == HIDPPPacket.softwareID
+            if packet.isError { return packet.parameters.first.map { $0 & 0x0F == softwareID } == true }
+            return packet.featureIndex == featureIndex && packet.softwareID == softwareID
                 && (packet.function == function || packet.function == (function + 1) & 0x0F)
         case let .receiverRegister(command, address):
             return packet.deviceIndex == Receiver.index && packet.featureIndex == command

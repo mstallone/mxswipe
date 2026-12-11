@@ -21,7 +21,21 @@ Scripts/build-app.sh "$(swift build -c release --show-bin-path)/MXSwipe" .build/
 SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | grep -oE '"Apple Development[^"]*"' | head -1 | tr -d '"')"
 Scripts/sign.sh .build/MXSwipe.app "${SIGN_ID:--}"
 
-pkill -x MXSwipe 2>/dev/null && sleep 0.4 || true
+# Wait for the running app to finish restoring the mouse on SIGTERM before replacing and relaunching it,
+# or LaunchServices (LSMultipleInstancesProhibited) can route `open` to the still-exiting instance.
+if pkill -x MXSwipe 2>/dev/null; then
+  for _ in {1..100}; do
+    pgrep -x MXSwipe >/dev/null 2>&1 || break
+    sleep 0.1
+  done
+  if pgrep -x MXSwipe >/dev/null 2>&1; then
+    pkill -KILL -x MXSwipe 2>/dev/null || true
+    for _ in {1..10}; do
+      pgrep -x MXSwipe >/dev/null 2>&1 || break
+      sleep 0.1
+    done
+  fi
+fi
 rm -rf "$APP" && cp -R .build/MXSwipe.app "$APP"
 [[ "$*" == *--no-launch* ]] || open -a "$APP"
 echo "MXSwipe installed at $APP (signed: ${SIGN_ID:-ad hoc})"
