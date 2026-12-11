@@ -8,7 +8,9 @@ struct HIDPPPacket: Equatable, Sendable {
     static let shortReportLength = 7
     static let longReportLength = 20
     /// Identifies our requests, so replies to other HID++ clients (Logi Options+, Solaar) are ignored.
+    /// Sessions rotate through `softwareIDRange` so a late reply after a timeout can't answer the next request.
     static let softwareID: UInt8 = 0x0A
+    static let softwareIDRange: ClosedRange<UInt8> = 0x0A ... 0x0D
 
     let reportID: UInt8?
     let deviceIndex: UInt8
@@ -49,12 +51,18 @@ struct HIDPPPacket: Equatable, Sendable {
         )
     }
 
-    static func request(deviceIndex: UInt8, featureIndex: UInt8, function: UInt8, parameters: [UInt8]) -> Data {
+    static func request(
+        deviceIndex: UInt8,
+        featureIndex: UInt8,
+        function: UInt8,
+        parameters: [UInt8],
+        softwareID: UInt8 = HIDPPPacket.softwareID
+    ) -> Data {
         var bytes = [UInt8](repeating: 0, count: longReportLength)
         bytes[0] = longReportID
         bytes[1] = deviceIndex
         bytes[2] = featureIndex
-        bytes[3] = (function & 0x0F) << 4 | softwareID
+        bytes[3] = (function & 0x0F) << 4 | (softwareID & 0x0F)
         for (index, byte) in parameters.prefix(longReportLength - 4).enumerated() { bytes[index + 4] = byte }
         return Data(bytes)
     }

@@ -271,7 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         connection = Task {
             do {
                 let mouse = try await session.start { event in
-                    Task { @MainActor in self.handle(event) }
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self.handle(event) } }
                 }
                 guard !Task.isCancelled else {
                     // Turned off while connecting; the stop may have run before this start did.
@@ -304,12 +304,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handle(_ event: SessionEvent) {
         guard let name = mouseName else { return }
-        let battery: Int? = if case let .connected(_, battery, _) = status { battery } else { nil }
         switch event {
-        case let .battery(percent): status = .connected(name: name, battery: percent, asleep: false)
-        case .asleep: status = .connected(name: name, battery: nil, asleep: true)
-        case .awake: status = .connected(name: name, battery: battery, asleep: false)
+        case .battery, .asleep, .awake:
+            status = status.applying(event, mouseName: name)
         case .recoveryFailed: fail("It woke but didn’t accept its configuration.", retry: .none)
+        case .connectionLost:
+            mouseName = nil
+            fail(SessionError.noMouse.localizedDescription, retry: .timer)
         case .receiverRemoved:
             mouseName = nil
             fail(SessionError.noReceiver.localizedDescription, retry: .onArrival)
@@ -360,11 +361,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-private extension AppDelegate.Status {
+extension AppDelegate.Status {
     /// Connected, including while the mouse sleeps: it wakes ready, and fading at every idle pause would
     /// make the icon flicker.
     var isActive: Bool {
         if case .connected = self { true } else { false }
+    }
+
+    /// Updates status for non-terminal session events while keeping a failed recovery visible until
+    /// `.awake` confirms configuration was reapplied.
+    func applying(_ event: SessionEvent, mouseName: String) -> Self {
+        switch event {
+        case let .battery(percent):
+            guard case .connected(_, _, asleep: false) = self else { return self }
+            return .connected(name: mouseName, battery: percent, asleep: false)
+        case .asleep:
+            guard case .connected = self else { return self }
+            return .connected(name: mouseName, battery: nil, asleep: true)
+        case .awake:
+            switch self {
+            case let .connected(_, battery, _):
+                return .connected(name: mouseName, battery: battery, asleep: false)
+            case .failed:
+                return .connected(name: mouseName, battery: nil, asleep: false)
+            case .off, .connecting, .needsAccessibility:
+                return self
+            }
+        case .recoveryFailed, .connectionLost, .receiverRemoved:
+            return self
+        }
     }
 }
 

@@ -20,6 +20,19 @@ final class HIDPPPacketTests: XCTestCase {
         XCTAssertEqual(Array(bytes[4 ... 6]), [0x01, 0xA0, 0x33])
     }
 
+    func testRequestEncodingSupportsCustomSoftwareID() {
+        let data = HIDPPPacket.request(
+            deviceIndex: 2,
+            featureIndex: 0x07,
+            function: 3,
+            parameters: [0x01],
+            softwareID: 0x0D
+        )
+        let bytes = [UInt8](data)
+
+        XCTAssertEqual(bytes[3], 0x3D)
+    }
+
     func testReceiverNotificationRegisterReadUsesShortReport() {
         let data = HIDPPPacket.shortRegisterRequest(
             deviceIndex: 0xFF,
