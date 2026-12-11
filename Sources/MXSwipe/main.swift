@@ -368,8 +368,7 @@ extension AppDelegate.Status {
         if case .connected = self { true } else { false }
     }
 
-    /// Updates status for non-terminal session events while keeping a failed recovery visible until
-    /// `.awake` confirms configuration was reapplied.
+    /// Applies live session events while keeping a failed recovery visible until `.awake`.
     func applying(_ event: SessionEvent, mouseName: String) -> Self {
         switch event {
         case let .battery(percent):

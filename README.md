@@ -14,27 +14,27 @@ and the desktop jumps.
 
 - It reads the Sense Panel directly over Logitech's HID++ protocol and posts the same DockSwipe
   events a trackpad produces, so the desktop follows your thumb through pauses and reversals.
-  Logi Options+ is not needed, and the panel keeps working in password fields and anywhere else
+  Logi Options+ isn't needed, and the panel keeps working in password fields and anywhere else
   Secure Input is on.
 - A tap on the panel opens Mission Control.
-- The horizontal thumb wheel sends continuous, pixel-precise scroll events with the phases a
-  two-finger trackpad scroll has, following your natural scrolling setting. Each app decides what
-  the events do, so documents scroll sideways and Safari can swipe between pages. The main wheel is
-  unchanged, and there is no momentum after you let go.
-- The menu-bar icon is bright when the mouse is connected or a paired Mac is connected and sending
-  gestures to this one. The menu shows a connected mouse and its battery. With [Carbon](https://github.com/mstallone/carbon)
-  also running, the two share one icon and menu through [MenuHub](https://github.com/mstallone/menuhub).
+- The horizontal thumb wheel sends the same phased, pixel-precise scroll events as a two-finger
+  trackpad swipe, following your natural scrolling setting. Documents scroll sideways and Safari
+  swipes between pages, without momentum after you let go. The main wheel is unchanged.
+- The menu-bar icon dims when no mouse or paired Mac is active, and the menu shows your mouse and
+  its battery. If [Carbon](https://github.com/mstallone/carbon) is also running, the two share one
+  icon and menu through [MenuHub](https://github.com/mstallone/menuhub).
 
 | Sense Panel | Action |
 |---|---|
 | Tap | Mission Control |
 | Hold and drag up | Mission Control |
-| Hold and drag down | Close Mission Control, when it is open |
+| Hold and drag down | Close Mission Control (when open) |
 | Hold and drag left | Next Space |
 | Hold and drag right | Previous Space |
 
-As on a trackpad, dragging left brings in the next Space. A dead zone ignores the small movement a
-press causes, and each drag locks to the axis it starts on. Dragging down does nothing on the desktop, where the same gesture opens App Exposé.
+As on a trackpad, dragging left brings in the next Space. Small movement from pressing the panel is
+ignored, and each drag locks to one axis. Dragging down on the desktop does nothing (it won't open
+App Exposé).
 
 <p align="center">
   <picture>
@@ -43,62 +43,61 @@ press causes, and each drag locks to the axis it starts on. Dragging down does n
   </picture>
 </p>
 
-Turning gestures off, or quitting, hands the panel and thumb wheel back to the mouse. The panel's
-haptic click, which MXSwipe turns off, comes back the next time the mouse sleeps.
+Turning gestures off or quitting hands the panel and thumb wheel back to the mouse. MXSwipe turns
+off the panel's haptic click; it comes back the next time the mouse sleeps.
 
 ### Using two Macs with Universal Control
 
 Enable Universal Control and turn on MXSwipe gestures on both Macs. Allow Accessibility and Local
 Network access when prompted.
 
-1. On the Mac that will receive gestures, choose **Universal Control › Receive Mouse Gestures…** in MXSwipe’s menu, then click **Copy Pairing Code**.
+1. On the Mac that will receive gestures, choose **Universal Control › Receive Mouse Gestures…** in MXSwipe's menu, then click **Copy Pairing Code**.
 2. On the Mac with the Logitech receiver, choose **Universal Control › Send Mouse Gestures…**, enter the code, and click **Pair**.
 3. When the submenu shows **Paired Mac connected**, move the pointer onto the receiving Mac and tap or swipe the panel. Gestures work as soon as the pointer crosses, before you click.
 
 MXSwipe saves the pairing code in Keychain and finds the paired Mac over Bonjour. When a press begins
 with the pointer on another device, the paired Mac handles the entire gesture, even if you move the
-pointer back. This also applies when the pointer is on a third device. If the paired Mac is offline,
+pointer back or if the pointer is on a third Universal Control device. If the paired Mac is offline,
 MXSwipe ignores that press. If the receiving Mac has its own MX Master, the first panel pressed
-controls the Dock until release. The horizontal thumb wheel scrolls at the pointer on the Mac you’re
-controlling, using that Mac’s natural scrolling setting.
+controls the Dock until release. The horizontal thumb wheel scrolls at the pointer on the Mac you're
+controlling, using that Mac's natural scrolling setting.
 
 ### Permission
 
 Posting gestures and shortcuts needs Accessibility permission. MXSwipe asks on first launch and starts
 as soon as the switch is on. If the switch is on but the menu still asks, the stored entry no longer
-matches the app's signature: open the menu, hold Option, and choose Reset Accessibility Permission.
+matches the app's signature: open the menu, hold Option, and choose **Reset Accessibility Permission**.
 
 ### Private calls
 
-- DockSwipe is the event the Dock reads from a trackpad. On macOS 26 it is a pair of CGEvents with
-  private fields; on macOS 27 it is a CGEvent carrying a private IOKit `HIDEvent`, resolved at run
-  time. The layout changed between those releases, so a new major release is enabled only once it
-  has been validated. Until then, or if the private API is missing, a released swipe becomes the
-  Control-arrow shortcut from Keyboard Shortcuts › Mission Control, without the live tracking. The
-  field layout was informed by the reverse engineering in
-  [Mac Mouse Fix](https://github.com/noah-nuebling/mac-mouse-fix)
-  ([MMF License](https://github.com/noah-nuebling/mac-mouse-fix/blob/master/License)).
-- Taps and the fallback press Control-arrow with `AXUIElementPostKeyboardEvent`, because system
-  shortcuts ignore key events that apps post. Whether Mission Control is open is read from the
-  Dock's Accessibility tree.
-- Mission Control moves a display in full screen to its desktop, and clicking a window keeps it
-  there, even when the window is on another display. When the panel opened Mission Control, MXSwipe
-  puts each display the click wasn't on back in its full-screen Space with SkyLight's
-  `SLSManagedDisplaySetCurrentSpace`. Mission Control opened any other way keeps the system behavior.
+- DockSwipe is the private event the Dock reads from a trackpad: a pair of CGEvents with private
+  fields on macOS 26, and a CGEvent wrapping a private IOKit `HIDEvent` (resolved at runtime) on
+  macOS 27, based on [Mac Mouse Fix](https://github.com/noah-nuebling/mac-mouse-fix)
+  ([license](https://github.com/noah-nuebling/mac-mouse-fix/blob/master/License)). Because Apple
+  changes the layout across major macOS versions, MXSwipe caps private DockSwipe calls to versions
+  it has been tested on and falls back to the Control-arrow shortcuts from **Keyboard Shortcuts ›
+  Mission Control** on anything newer or if the private API is missing.
+- Taps and the fallback send Control-arrow with `AXUIElementPostKeyboardEvent`, since system
+  shortcuts ignore normal app key events. MXSwipe checks the Dock's Accessibility tree to see if
+  Mission Control is open.
+- Opening Mission Control pulls full-screen displays back to their desktop, and clicking a window on
+  another display leaves them there. When you open Mission Control from the panel, MXSwipe restores
+  any other full-screen displays with SkyLight's `SLSManagedDisplaySetCurrentSpace`. Opening Mission
+  Control any other way keeps macOS's default behavior.
 
 ## Install
 
 Download `MXSwipe-<version>-macOS.zip` from the [latest release](https://github.com/mstallone/mxswipe/releases/latest),
 unzip, and move MXSwipe.app to /Applications. It is a universal binary, signed with Developer ID,
-notarized, and requires macOS 26 or later (validated on 26.5.2 and 27.0). The Mac with the MX Master 4
+notarized, and requires macOS 26 or later (tested on 26.5.2 and 27.0). The Mac with the MX Master 4
 needs a Logi Bolt receiver. MXSwipe updates itself through [Sparkle](https://sparkle-project.org).
 
 ## Building
 
 `./build.sh` builds with SwiftPM, signs with an Apple Development identity so the Accessibility grant
 survives rebuilds, installs to /Applications, and launches. It refuses to overwrite a release build
-unless given `--replace`. `swift test` runs the tests. The hardware probe reads a connected
-MX Master 4 without changing it, and is skipped unless asked for:
+unless you pass `--replace`. `swift test` runs the tests. The hardware probe reads a connected
+MX Master 4 without changing it, and is opt-in:
 
     MXMASTER_RUN_HARDWARE_PROBE=1 swift test --filter SecureInputHardwareProbeTests
 
@@ -113,7 +112,7 @@ The relay probe connects a sender and receiver on one Mac over Bonjour and check
     Sources/MXSwipe/GestureRecognizer.swift panel motion to one continuous gesture
     Sources/MXSwipe/PanelInput.swift        panel samples, press routing, and gesture output
     Sources/MXSwipe/GesturePairing.swift    saved pairing and TLS configuration
-    Sources/MXSwipe/GestureRelay.swift      Bonjour discovery and authenticated panel transport
+    Sources/MXSwipe/GestureRelay.swift      Bonjour discovery and authenticated panel and wheel transport
     Sources/MXSwipe/DockSwipe.swift         gestures to Dock swipes, shortcut fallback
     Sources/MXSwipe/FullScreenSpaces.swift  keeps full-screen Spaces through a Mission Control click
     Sources/MXSwipe/ThumbWheel.swift        thumb wheel to trackpad-style scrolling

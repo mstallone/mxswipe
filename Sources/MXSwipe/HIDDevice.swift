@@ -46,8 +46,8 @@ final class HIDDevice: HIDTransport, @unchecked Sendable {
         device.integer(kIOHIDPrimaryUsagePageKey) >= 0xFF00 && device.integer(kIOHIDMaxOutputReportSizeKey) >= 20
     }
 
-    /// Fires once when any Logitech HID++ interface is present or plugged in, without opening any device.
-    /// Replaces periodic polling while no receiver is attached.
+    /// Fires once when any Logitech HID++ interface is present or plugged in, without opening any device,
+    /// avoiding periodic polling while no receiver is attached.
     final class ArrivalWatcher: @unchecked Sendable {
         private final class State: @unchecked Sendable {
             let onArrival: @Sendable () -> Void

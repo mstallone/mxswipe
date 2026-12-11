@@ -218,7 +218,7 @@ final class SessionTests: XCTestCase {
             }
         }
 
-        // Deterministically drop the first wake attempt's haptic request so recovery must succeed on retry.
+        // Drop the first wake attempt's haptic request so recovery must succeed on retry.
         fake.clearSentRequests()
         fake.dropNextHapticRequests = 1
         session.recoverAfterSystemWake()
@@ -258,7 +258,7 @@ final class SessionTests: XCTestCase {
 
         XCTAssertEqual(events.withLock { $0 }, ["connectionLost"])
         XCTAssertTrue(fake.isClosed)
-        // Three wake attempts on the unresponsive mouse; no redundant restore timeouts in stopOnQueue.
+        // Three wake attempts only; stop skips restoring an unresponsive mouse.
         XCTAssertEqual(fake.sentPackets.count, 3)
     }
 }
